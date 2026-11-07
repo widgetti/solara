@@ -232,6 +232,12 @@ module.exports = {
             if (href.startsWith("./")) {
                 href = location.pathname.replace(/\/$/, "") + href.substr(1);
                 a.setAttribute("href", href);
+                // The href attribute keeps the root path, but the router takes paths relative to it.
+                const sol = this.getSolaraGlobal();
+                const rootPath = ((sol && sol.rootPath) || "").replace(/\/$/, "");
+                if (rootPath && href.startsWith(rootPath + "/")) {
+                    href = href.slice(rootPath.length);
+                }
             }
             const authLink = href.startsWith("/_solara/auth/");
             if ((href.startsWith("./") || (href.startsWith("/") && !href.startsWith("//"))) && !authLink) {
