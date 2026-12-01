@@ -38,14 +38,17 @@ If you want to install an unreleased version of Solara (e.g. because we just mer
 
 
 ```
-$ pip install "solara @ git+https://github.com/widgetti/solara"
+$ pip install "solara-ui[all] @ git+https://github.com/widgetti/solara" \
+    "solara-server[starlette,dev] @ git+https://github.com/widgetti/solara#subdirectory=packages/solara-server" \
+    "solara @ git+https://github.com/widgetti/solara#subdirectory=packages/solara-meta"
 ```
 
 Or put the following in your `requirements.txt`:
 
 ```
-solara @ https://github.com/widgetti/solara/package/archive/master.tar.gz
-
+solara-ui[all] @ git+https://github.com/widgetti/solara
+solara-server[starlette,dev] @ git+https://github.com/widgetti/solara#subdirectory=packages/solara-server
+solara @ git+https://github.com/widgetti/solara#subdirectory=packages/solara-meta
 ```
 
 If you want to do development on Solara, read the [development documentation](/documentation/advanced/development/setup).
