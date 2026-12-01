@@ -1,5 +1,9 @@
 # Solara Changelog
 
+## Version 1.66.5
+
+- Bug Fix: `Column` accepts a `dict[str, str]` style again without a type checker error. 1.66.4 typed `style` as a `Dict` with mixed values, which rejected the most common style. [#1301](https://github.com/widgetti/solara/pull/1301)
+
 ## Version 1.66.4
 
 - Bug Fix: Scrolling a long page in Safari no longer raises `SecurityError: Attempt to use history.replaceState() more than 100 times per 10 seconds`. The router no longer saves the scroll position on every scroll event, and nothing read it. [#1300](https://github.com/widgetti/solara/pull/1300)
