@@ -140,8 +140,9 @@ module.exports = {
       // cut between user-perceived characters, so we never split an emoji or accented letter
       const parts = typeof Intl !== 'undefined' && Intl.Segmenter
         ? Array.from(new Intl.Segmenter().segment(name), segment => segment.segment)
-        // without Intl.Segmenter: a base character with its combining marks and ZWJ-joined parts
-        : name.match(/\P{M}\p{M}*(?:‍\P{M}\p{M}*)*/gu) || Array.from(name)
+        // without Intl.Segmenter: a flag (two regional indicators), or a base character with its
+        // combining marks and skin tones, plus ZWJ-joined parts; the base is optional so no mark is lost
+        : (name.match(/\p{RI}\p{RI}|[^\p{M}\p{EMod}]?[\p{M}\p{EMod}]*(?:‍[^\p{M}\p{EMod}][\p{M}\p{EMod}]*)*/gu) || []).filter(Boolean)
       const cut = this.ellipsis === 'middle'
         ? kept => parts.slice(0, Math.ceil(kept / 2)).join('') + '…' + parts.slice(parts.length - Math.floor(kept / 2)).join('')
         : kept => parts.slice(0, kept).join('') + '…'
