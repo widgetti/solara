@@ -144,7 +144,8 @@ module.exports = {
       // cut between user-perceived characters, so we never split an emoji or accented letter
       const parts = typeof Intl !== 'undefined' && Intl.Segmenter
         ? Array.from(new Intl.Segmenter().segment(name), segment => segment.segment)
-        : Array.from(name)
+        // without Intl.Segmenter: a base character with its combining marks and ZWJ-joined parts
+        : name.match(/\P{M}\p{M}*(?:‍\P{M}\p{M}*)*/gu) || Array.from(name)
       const cut = this.ellipsis === 'middle'
         ? kept => parts.slice(0, Math.ceil(kept / 2)).join('') + '…' + parts.slice(parts.length - Math.floor(kept / 2)).join('')
         : kept => parts.slice(0, kept).join('') + '…'
@@ -204,16 +205,20 @@ module.exports = {
     this._resizeObserver = new ResizeObserver(() => this.scheduleFit())
     this._resizeObserver.observe(element)
     // the first fit can run before web fonts load, which changes the text widths
+    this._onFontsLoaded = () => {
+      this._fontGeneration = (this._fontGeneration || 0) + 1
+      this.scheduleFit()
+    }
     if (document.fonts) {
-      document.fonts.ready.then(() => {
-        this._fontGeneration = (this._fontGeneration || 0) + 1
-        this.scheduleFit()
-      })
+      document.fonts.ready.then(this._onFontsLoaded)
+      // fonts that only start loading later, such as the bold face for directories
+      document.fonts.addEventListener('loadingdone', this._onFontsLoaded)
     }
     this.scheduleFit()
   },
   beforeDestroy() {
     this._destroyed = true
+    if (document.fonts) document.fonts.removeEventListener('loadingdone', this._onFontsLoaded)
     this._resizeObserver.disconnect()
     cancelAnimationFrame(this._fitFrame)
     clearTimeout(this._tooltipTimer)
