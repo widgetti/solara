@@ -1,8 +1,12 @@
 # Solara Changelog
 
-## Unreleased
+## Version 1.66.4
 
+- Bug Fix: Scrolling a long page in Safari no longer raises `SecurityError: Attempt to use history.replaceState() more than 100 times per 10 seconds`. The router no longer saves the scroll position on every scroll event, and nothing read it. [#1300](https://github.com/widgetti/solara/pull/1300)
 - Bug Fix: With ipyvuetify 3, embedded notebook layouts show their toolbar again, the sidebar menu opens, and fullscreen has a working layout and exit button. Sidebar launchers show their menu icon. [#1292](https://github.com/widgetti/solara/issues/1292) [#1294](https://github.com/widgetti/solara/issues/1294) [#1295](https://github.com/widgetti/solara/issues/1295)
+- Bug Fix: An app served under a root path such as `/myapp` loads its ES modules from `/static/public` under that root path, not from the server root. [#1263](https://github.com/widgetti/solara/pull/1263)
+- Bug Fix: Each `event_*` handler of a `component_vue` component looks up its own fallback callback name, not the name of the last one. [#1299](https://github.com/widgetti/solara/pull/1299)
+- Bug Fix: Component arguments accept what the components already handle at runtime, such as an element as a `Card` title, so type checkers such as ty no longer flag correct code. A docs page no longer crashes. [#1259](https://github.com/widgetti/solara/pull/1259)
 
 ## Version 1.66.3
 
