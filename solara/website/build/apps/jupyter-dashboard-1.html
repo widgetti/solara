@@ -1,0 +1,5005 @@
+<!doctype html>
+<html>
+
+<head>
+    <title>Jupyter Dashboard 1</title>
+    <meta charset="utf-8">
+    
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, minimal-ui">
+    <link rel="icon" type="image/png" sizes="any" href="/static/assets/favicon.png">
+    <link rel="icon" type="image/svg+xml" href="/static/assets/favicon.svg">
+
+    
+    
+    <link rel="canonical" href="https://solara.dev/apps/jupyter-dashboard-1">
+    
+    
+
+    <link rel="stylesheet" href="/_solara/cdn/@docsearch/css@3/dist/style.css" />
+    <script src="/_solara/cdn/@docsearch/js@3"></script>
+
+    <!-- Google Tag Manager -->
+    <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+    new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+    j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+    'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+    })(window,document,'script','dataLayer','GTM-KC98NKNL');</script>
+    <!-- End Google Tag Manager -->
+
+    
+
+    <style type="text/css">#mc_embed_signup input.mce_inline_error { border-color:#6B0505; } #mc_embed_signup div.mce_inline_error { margin: 0 0 1em 0; padding: 5px 10px; background-color:#6B0505; font-weight: bold; z-index: 1; color:#fff; }</style>
+<style id="vuetify-theme-stylesheet" type="text/css">.v-application a { color: #ff991f; }
+.v-application .primary {
+  background-color: #ff991f !important;
+  border-color: #ff991f !important;
+}
+.v-application .primary--text {
+  color: #ff991f !important;
+  caret-color: #ff991f !important;
+}
+.v-application .primary.lighten-5 {
+  background-color: #ffffae !important;
+  border-color: #ffffae !important;
+}
+.v-application .primary--text.text--lighten-5 {
+  color: #ffffae !important;
+  caret-color: #ffffae !important;
+}
+.v-application .primary.lighten-4 {
+  background-color: #ffff92 !important;
+  border-color: #ffff92 !important;
+}
+.v-application .primary--text.text--lighten-4 {
+  color: #ffff92 !important;
+  caret-color: #ffff92 !important;
+}
+.v-application .primary.lighten-3 {
+  background-color: #ffec76 !important;
+  border-color: #ffec76 !important;
+}
+.v-application .primary--text.text--lighten-3 {
+  color: #ffec76 !important;
+  caret-color: #ffec76 !important;
+}
+.v-application .primary.lighten-2 {
+  background-color: #ffd05a !important;
+  border-color: #ffd05a !important;
+}
+.v-application .primary--text.text--lighten-2 {
+  color: #ffd05a !important;
+  caret-color: #ffd05a !important;
+}
+.v-application .primary.lighten-1 {
+  background-color: #ffb43e !important;
+  border-color: #ffb43e !important;
+}
+.v-application .primary--text.text--lighten-1 {
+  color: #ffb43e !important;
+  caret-color: #ffb43e !important;
+}
+.v-application .primary.darken-1 {
+  background-color: #df7f00 !important;
+  border-color: #df7f00 !important;
+}
+.v-application .primary--text.text--darken-1 {
+  color: #df7f00 !important;
+  caret-color: #df7f00 !important;
+}
+.v-application .primary.darken-2 {
+  background-color: #c06500 !important;
+  border-color: #c06500 !important;
+}
+.v-application .primary--text.text--darken-2 {
+  color: #c06500 !important;
+  caret-color: #c06500 !important;
+}
+.v-application .primary.darken-3 {
+  background-color: #a14d00 !important;
+  border-color: #a14d00 !important;
+}
+.v-application .primary--text.text--darken-3 {
+  color: #a14d00 !important;
+  caret-color: #a14d00 !important;
+}
+.v-application .primary.darken-4 {
+  background-color: #843400 !important;
+  border-color: #843400 !important;
+}
+.v-application .primary--text.text--darken-4 {
+  color: #843400 !important;
+  caret-color: #843400 !important;
+}
+.v-application .secondary {
+  background-color: #424242 !important;
+  border-color: #424242 !important;
+}
+.v-application .secondary--text {
+  color: #424242 !important;
+  caret-color: #424242 !important;
+}
+.v-application .secondary.lighten-5 {
+  background-color: #c1c1c1 !important;
+  border-color: #c1c1c1 !important;
+}
+.v-application .secondary--text.text--lighten-5 {
+  color: #c1c1c1 !important;
+  caret-color: #c1c1c1 !important;
+}
+.v-application .secondary.lighten-4 {
+  background-color: #a6a6a6 !important;
+  border-color: #a6a6a6 !important;
+}
+.v-application .secondary--text.text--lighten-4 {
+  color: #a6a6a6 !important;
+  caret-color: #a6a6a6 !important;
+}
+.v-application .secondary.lighten-3 {
+  background-color: #8b8b8b !important;
+  border-color: #8b8b8b !important;
+}
+.v-application .secondary--text.text--lighten-3 {
+  color: #8b8b8b !important;
+  caret-color: #8b8b8b !important;
+}
+.v-application .secondary.lighten-2 {
+  background-color: #727272 !important;
+  border-color: #727272 !important;
+}
+.v-application .secondary--text.text--lighten-2 {
+  color: #727272 !important;
+  caret-color: #727272 !important;
+}
+.v-application .secondary.lighten-1 {
+  background-color: #595959 !important;
+  border-color: #595959 !important;
+}
+.v-application .secondary--text.text--lighten-1 {
+  color: #595959 !important;
+  caret-color: #595959 !important;
+}
+.v-application .secondary.darken-1 {
+  background-color: #2c2c2c !important;
+  border-color: #2c2c2c !important;
+}
+.v-application .secondary--text.text--darken-1 {
+  color: #2c2c2c !important;
+  caret-color: #2c2c2c !important;
+}
+.v-application .secondary.darken-2 {
+  background-color: #171717 !important;
+  border-color: #171717 !important;
+}
+.v-application .secondary--text.text--darken-2 {
+  color: #171717 !important;
+  caret-color: #171717 !important;
+}
+.v-application .secondary.darken-3 {
+  background-color: #000000 !important;
+  border-color: #000000 !important;
+}
+.v-application .secondary--text.text--darken-3 {
+  color: #000000 !important;
+  caret-color: #000000 !important;
+}
+.v-application .secondary.darken-4 {
+  background-color: #000000 !important;
+  border-color: #000000 !important;
+}
+.v-application .secondary--text.text--darken-4 {
+  color: #000000 !important;
+  caret-color: #000000 !important;
+}
+.v-application .accent {
+  background-color: #82b1ff !important;
+  border-color: #82b1ff !important;
+}
+.v-application .accent--text {
+  color: #82b1ff !important;
+  caret-color: #82b1ff !important;
+}
+.v-application .accent.lighten-5 {
+  background-color: #ffffff !important;
+  border-color: #ffffff !important;
+}
+.v-application .accent--text.text--lighten-5 {
+  color: #ffffff !important;
+  caret-color: #ffffff !important;
+}
+.v-application .accent.lighten-4 {
+  background-color: #f8ffff !important;
+  border-color: #f8ffff !important;
+}
+.v-application .accent--text.text--lighten-4 {
+  color: #f8ffff !important;
+  caret-color: #f8ffff !important;
+}
+.v-application .accent.lighten-3 {
+  background-color: #daffff !important;
+  border-color: #daffff !important;
+}
+.v-application .accent--text.text--lighten-3 {
+  color: #daffff !important;
+  caret-color: #daffff !important;
+}
+.v-application .accent.lighten-2 {
+  background-color: #bce8ff !important;
+  border-color: #bce8ff !important;
+}
+.v-application .accent--text.text--lighten-2 {
+  color: #bce8ff !important;
+  caret-color: #bce8ff !important;
+}
+.v-application .accent.lighten-1 {
+  background-color: #9fccff !important;
+  border-color: #9fccff !important;
+}
+.v-application .accent--text.text--lighten-1 {
+  color: #9fccff !important;
+  caret-color: #9fccff !important;
+}
+.v-application .accent.darken-1 {
+  background-color: #6596e2 !important;
+  border-color: #6596e2 !important;
+}
+.v-application .accent--text.text--darken-1 {
+  color: #6596e2 !important;
+  caret-color: #6596e2 !important;
+}
+.v-application .accent.darken-2 {
+  background-color: #467dc6 !important;
+  border-color: #467dc6 !important;
+}
+.v-application .accent--text.text--darken-2 {
+  color: #467dc6 !important;
+  caret-color: #467dc6 !important;
+}
+.v-application .accent.darken-3 {
+  background-color: #2364aa !important;
+  border-color: #2364aa !important;
+}
+.v-application .accent--text.text--darken-3 {
+  color: #2364aa !important;
+  caret-color: #2364aa !important;
+}
+.v-application .accent.darken-4 {
+  background-color: #004c90 !important;
+  border-color: #004c90 !important;
+}
+.v-application .accent--text.text--darken-4 {
+  color: #004c90 !important;
+  caret-color: #004c90 !important;
+}
+.v-application .error {
+  background-color: #ff5252 !important;
+  border-color: #ff5252 !important;
+}
+.v-application .error--text {
+  color: #ff5252 !important;
+  caret-color: #ff5252 !important;
+}
+.v-application .error.lighten-5 {
+  background-color: #ffe4d5 !important;
+  border-color: #ffe4d5 !important;
+}
+.v-application .error--text.text--lighten-5 {
+  color: #ffe4d5 !important;
+  caret-color: #ffe4d5 !important;
+}
+.v-application .error.lighten-4 {
+  background-color: #ffc6b9 !important;
+  border-color: #ffc6b9 !important;
+}
+.v-application .error--text.text--lighten-4 {
+  color: #ffc6b9 !important;
+  caret-color: #ffc6b9 !important;
+}
+.v-application .error.lighten-3 {
+  background-color: #ffa99e !important;
+  border-color: #ffa99e !important;
+}
+.v-application .error--text.text--lighten-3 {
+  color: #ffa99e !important;
+  caret-color: #ffa99e !important;
+}
+.v-application .error.lighten-2 {
+  background-color: #ff8c84 !important;
+  border-color: #ff8c84 !important;
+}
+.v-application .error--text.text--lighten-2 {
+  color: #ff8c84 !important;
+  caret-color: #ff8c84 !important;
+}
+.v-application .error.lighten-1 {
+  background-color: #ff6f6a !important;
+  border-color: #ff6f6a !important;
+}
+.v-application .error--text.text--lighten-1 {
+  color: #ff6f6a !important;
+  caret-color: #ff6f6a !important;
+}
+.v-application .error.darken-1 {
+  background-color: #df323b !important;
+  border-color: #df323b !important;
+}
+.v-application .error--text.text--darken-1 {
+  color: #df323b !important;
+  caret-color: #df323b !important;
+}
+.v-application .error.darken-2 {
+  background-color: #bf0025 !important;
+  border-color: #bf0025 !important;
+}
+.v-application .error--text.text--darken-2 {
+  color: #bf0025 !important;
+  caret-color: #bf0025 !important;
+}
+.v-application .error.darken-3 {
+  background-color: #9f0010 !important;
+  border-color: #9f0010 !important;
+}
+.v-application .error--text.text--darken-3 {
+  color: #9f0010 !important;
+  caret-color: #9f0010 !important;
+}
+.v-application .error.darken-4 {
+  background-color: #800000 !important;
+  border-color: #800000 !important;
+}
+.v-application .error--text.text--darken-4 {
+  color: #800000 !important;
+  caret-color: #800000 !important;
+}
+.v-application .info {
+  background-color: #2196f3 !important;
+  border-color: #2196f3 !important;
+}
+.v-application .info--text {
+  color: #2196f3 !important;
+  caret-color: #2196f3 !important;
+}
+.v-application .info.lighten-5 {
+  background-color: #d4ffff !important;
+  border-color: #d4ffff !important;
+}
+.v-application .info--text.text--lighten-5 {
+  color: #d4ffff !important;
+  caret-color: #d4ffff !important;
+}
+.v-application .info.lighten-4 {
+  background-color: #b5ffff !important;
+  border-color: #b5ffff !important;
+}
+.v-application .info--text.text--lighten-4 {
+  color: #b5ffff !important;
+  caret-color: #b5ffff !important;
+}
+.v-application .info.lighten-3 {
+  background-color: #95e8ff !important;
+  border-color: #95e8ff !important;
+}
+.v-application .info--text.text--lighten-3 {
+  color: #95e8ff !important;
+  caret-color: #95e8ff !important;
+}
+.v-application .info.lighten-2 {
+  background-color: #75ccff !important;
+  border-color: #75ccff !important;
+}
+.v-application .info--text.text--lighten-2 {
+  color: #75ccff !important;
+  caret-color: #75ccff !important;
+}
+.v-application .info.lighten-1 {
+  background-color: #51b0ff !important;
+  border-color: #51b0ff !important;
+}
+.v-application .info--text.text--lighten-1 {
+  color: #51b0ff !important;
+  caret-color: #51b0ff !important;
+}
+.v-application .info.darken-1 {
+  background-color: #007cd6 !important;
+  border-color: #007cd6 !important;
+}
+.v-application .info--text.text--darken-1 {
+  color: #007cd6 !important;
+  caret-color: #007cd6 !important;
+}
+.v-application .info.darken-2 {
+  background-color: #0064ba !important;
+  border-color: #0064ba !important;
+}
+.v-application .info--text.text--darken-2 {
+  color: #0064ba !important;
+  caret-color: #0064ba !important;
+}
+.v-application .info.darken-3 {
+  background-color: #004d9f !important;
+  border-color: #004d9f !important;
+}
+.v-application .info--text.text--darken-3 {
+  color: #004d9f !important;
+  caret-color: #004d9f !important;
+}
+.v-application .info.darken-4 {
+  background-color: #003784 !important;
+  border-color: #003784 !important;
+}
+.v-application .info--text.text--darken-4 {
+  color: #003784 !important;
+  caret-color: #003784 !important;
+}
+.v-application .success {
+  background-color: #4caf50 !important;
+  border-color: #4caf50 !important;
+}
+.v-application .success--text {
+  color: #4caf50 !important;
+  caret-color: #4caf50 !important;
+}
+.v-application .success.lighten-5 {
+  background-color: #dcffd6 !important;
+  border-color: #dcffd6 !important;
+}
+.v-application .success--text.text--lighten-5 {
+  color: #dcffd6 !important;
+  caret-color: #dcffd6 !important;
+}
+.v-application .success.lighten-4 {
+  background-color: #beffba !important;
+  border-color: #beffba !important;
+}
+.v-application .success--text.text--lighten-4 {
+  color: #beffba !important;
+  caret-color: #beffba !important;
+}
+.v-application .success.lighten-3 {
+  background-color: #a2ff9e !important;
+  border-color: #a2ff9e !important;
+}
+.v-application .success--text.text--lighten-3 {
+  color: #a2ff9e !important;
+  caret-color: #a2ff9e !important;
+}
+.v-application .success.lighten-2 {
+  background-color: #85e783 !important;
+  border-color: #85e783 !important;
+}
+.v-application .success--text.text--lighten-2 {
+  color: #85e783 !important;
+  caret-color: #85e783 !important;
+}
+.v-application .success.lighten-1 {
+  background-color: #69cb69 !important;
+  border-color: #69cb69 !important;
+}
+.v-application .success--text.text--lighten-1 {
+  color: #69cb69 !important;
+  caret-color: #69cb69 !important;
+}
+.v-application .success.darken-1 {
+  background-color: #2d9437 !important;
+  border-color: #2d9437 !important;
+}
+.v-application .success--text.text--darken-1 {
+  color: #2d9437 !important;
+  caret-color: #2d9437 !important;
+}
+.v-application .success.darken-2 {
+  background-color: #00791e !important;
+  border-color: #00791e !important;
+}
+.v-application .success--text.text--darken-2 {
+  color: #00791e !important;
+  caret-color: #00791e !important;
+}
+.v-application .success.darken-3 {
+  background-color: #006000 !important;
+  border-color: #006000 !important;
+}
+.v-application .success--text.text--darken-3 {
+  color: #006000 !important;
+  caret-color: #006000 !important;
+}
+.v-application .success.darken-4 {
+  background-color: #004700 !important;
+  border-color: #004700 !important;
+}
+.v-application .success--text.text--darken-4 {
+  color: #004700 !important;
+  caret-color: #004700 !important;
+}
+.v-application .warning {
+  background-color: #fb8c00 !important;
+  border-color: #fb8c00 !important;
+}
+.v-application .warning--text {
+  color: #fb8c00 !important;
+  caret-color: #fb8c00 !important;
+}
+.v-application .warning.lighten-5 {
+  background-color: #ffff9e !important;
+  border-color: #ffff9e !important;
+}
+.v-application .warning--text.text--lighten-5 {
+  color: #ffff9e !important;
+  caret-color: #ffff9e !important;
+}
+.v-application .warning.lighten-4 {
+  background-color: #fffb82 !important;
+  border-color: #fffb82 !important;
+}
+.v-application .warning--text.text--lighten-4 {
+  color: #fffb82 !important;
+  caret-color: #fffb82 !important;
+}
+.v-application .warning.lighten-3 {
+  background-color: #ffdf67 !important;
+  border-color: #ffdf67 !important;
+}
+.v-application .warning--text.text--lighten-3 {
+  color: #ffdf67 !important;
+  caret-color: #ffdf67 !important;
+}
+.v-application .warning.lighten-2 {
+  background-color: #ffc24b !important;
+  border-color: #ffc24b !important;
+}
+.v-application .warning--text.text--lighten-2 {
+  color: #ffc24b !important;
+  caret-color: #ffc24b !important;
+}
+.v-application .warning.lighten-1 {
+  background-color: #ffa72d !important;
+  border-color: #ffa72d !important;
+}
+.v-application .warning--text.text--lighten-1 {
+  color: #ffa72d !important;
+  caret-color: #ffa72d !important;
+}
+.v-application .warning.darken-1 {
+  background-color: #db7200 !important;
+  border-color: #db7200 !important;
+}
+.v-application .warning--text.text--darken-1 {
+  color: #db7200 !important;
+  caret-color: #db7200 !important;
+}
+.v-application .warning.darken-2 {
+  background-color: #bb5900 !important;
+  border-color: #bb5900 !important;
+}
+.v-application .warning--text.text--darken-2 {
+  color: #bb5900 !important;
+  caret-color: #bb5900 !important;
+}
+.v-application .warning.darken-3 {
+  background-color: #9d4000 !important;
+  border-color: #9d4000 !important;
+}
+.v-application .warning--text.text--darken-3 {
+  color: #9d4000 !important;
+  caret-color: #9d4000 !important;
+}
+.v-application .warning.darken-4 {
+  background-color: #802700 !important;
+  border-color: #802700 !important;
+}
+.v-application .warning--text.text--darken-4 {
+  color: #802700 !important;
+  caret-color: #802700 !important;
+}</style>
+<style>html {
+  /* font sizes in vuetify are in rem units. To get the correct font size, the html tag has to have a font size of 
+     * 16px */
+  font-size: 16px;
+}
+
+:where(.vuetify-styles) div.v-application--wrap {
+  /* disable min-height: 100vh set by vuetify */
+  min-height: unset;
+}
+
+.vuetify-styles {
+  /* Rules set on the html element in the vuetify styles are no longer applied after prefixing all selectors, so copy
+     * them here. */
+  overflow-x: hidden;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: rgba(0, 0, 0, 0);
+
+  /* From _reset.scss */
+  box-sizing: border-box;
+}
+
+/* fix for override from jp-ThemedContainer button */
+button.v-btn--rounded {
+  border-radius: 28px;
+}
+
+/*# sourceMappingURL=data:application/json;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbIndlYnBhY2s6Ly8uL2xpYi9zdHlsZXMuY3NzIl0sIm5hbWVzIjpbXSwibWFwcGluZ3MiOiJBQUFBO0VBQ0U7YUFDVztFQUNYLGVBQWU7QUFDakI7O0FBRUE7RUFDRSw2Q0FBNkM7RUFDN0MsaUJBQWlCO0FBQ25COztBQUVBO0VBQ0U7bUJBQ2lCO0VBQ2pCLGtCQUFrQjtFQUNsQixrQ0FBa0M7RUFDbEMsbUNBQW1DO0VBQ25DLGtDQUFrQztFQUNsQyw2Q0FBNkM7O0VBRTdDLHFCQUFxQjtFQUNyQixzQkFBc0I7QUFDeEI7O0FBRUEsb0RBQW9EO0FBQ3BEO0VBQ0UsbUJBQW1CO0FBQ3JCIiwic291cmNlc0NvbnRlbnQiOlsiaHRtbCB7XG4gIC8qIGZvbnQgc2l6ZXMgaW4gdnVldGlmeSBhcmUgaW4gcmVtIHVuaXRzLiBUbyBnZXQgdGhlIGNvcnJlY3QgZm9udCBzaXplLCB0aGUgaHRtbCB0YWcgaGFzIHRvIGhhdmUgYSBmb250IHNpemUgb2YgXG4gICAgICogMTZweCAqL1xuICBmb250LXNpemU6IDE2cHg7XG59XG5cbjp3aGVyZSgudnVldGlmeS1zdHlsZXMpIGRpdi52LWFwcGxpY2F0aW9uLS13cmFwIHtcbiAgLyogZGlzYWJsZSBtaW4taGVpZ2h0OiAxMDB2aCBzZXQgYnkgdnVldGlmeSAqL1xuICBtaW4taGVpZ2h0OiB1bnNldDtcbn1cblxuLnZ1ZXRpZnktc3R5bGVzIHtcbiAgLyogUnVsZXMgc2V0IG9uIHRoZSBodG1sIGVsZW1lbnQgaW4gdGhlIHZ1ZXRpZnkgc3R5bGVzIGFyZSBubyBsb25nZXIgYXBwbGllZCBhZnRlciBwcmVmaXhpbmcgYWxsIHNlbGVjdG9ycywgc28gY29weVxuICAgICAqIHRoZW0gaGVyZS4gKi9cbiAgb3ZlcmZsb3cteDogaGlkZGVuO1xuICB0ZXh0LXJlbmRlcmluZzogb3B0aW1pemVMZWdpYmlsaXR5O1xuICAtd2Via2l0LWZvbnQtc21vb3RoaW5nOiBhbnRpYWxpYXNlZDtcbiAgLW1vei1vc3gtZm9udC1zbW9vdGhpbmc6IGdyYXlzY2FsZTtcbiAgLXdlYmtpdC10YXAtaGlnaGxpZ2h0LWNvbG9yOiByZ2JhKDAsIDAsIDAsIDApO1xuXG4gIC8qIEZyb20gX3Jlc2V0LnNjc3MgKi9cbiAgYm94LXNpemluZzogYm9yZGVyLWJveDtcbn1cblxuLyogZml4IGZvciBvdmVycmlkZSBmcm9tIGpwLVRoZW1lZENvbnRhaW5lciBidXR0b24gKi9cbmJ1dHRvbi52LWJ0bi0tcm91bmRlZCB7XG4gIGJvcmRlci1yYWRpdXM6IDI4cHg7XG59XG4iXSwic291cmNlUm9vdCI6IiJ9 */</style>
+<style id="algolia">
+    .DocSearch-Button {
+        background-color: rgb(255, 238, 197);
+        color: #182026;
+    }
+
+    .theme--dark .DocSearch-Button {
+        background-color: #26273D;
+        color: hsla(0,0%,100%,.7);
+    }
+
+    .DocSearch-Button:hover {
+        background-color: rgba(150,150,200,0.15);
+    }
+
+    .theme--dark .DocSearch-Button:hover {
+        background-color: rgba(255, 255, 255, 0.15);
+    }
+
+    .DocSearch-Button .DocSearch-Search-Icon {
+        color: #26273D;
+    }
+
+    .theme--dark .DocSearch-Button .DocSearch-Search-Icon {
+        color: #ff991f;
+    }
+    </style>
+    
+    <link href="/_solara/cdn/@widgetti/solara-vuetify-app@10.1.2/dist/main8.css" rel="stylesheet" class="solara-template-css"></link>
+    
+
+
+    
+    <link rel="stylesheet" href="/_solara/cdn/font-awesome@4.5.0/css/font-awesome.min.css" type="text/css">
+    
+    <style class="solara-template-css">/*
+path=/static/highlight.css
+*/
+pre { line-height: 125%; }
+td.linenos .normal { color: inherit; background-color: transparent; padding-left: 5px; padding-right: 5px; }
+span.linenos { color: inherit; background-color: transparent; padding-left: 5px; padding-right: 5px; }
+td.linenos .special { color: #000000; background-color: #ffffc0; padding-left: 5px; padding-right: 5px; }
+span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 5px; padding-right: 5px; }
+.highlight .hll { background-color: #ffffcc }
+.highlight { background: rgb(249 249 249); }
+.highlight .c { color: #008000 } /* Comment */
+.highlight .err { border: 1px solid #FF0000 } /* Error */
+.highlight .k { color: #0000ff } /* Keyword */
+.highlight .ch { color: #008000 } /* Comment.Hashbang */
+.highlight .cm { color: #008000 } /* Comment.Multiline */
+.highlight .cp { color: #0000ff } /* Comment.Preproc */
+.highlight .cpf { color: #008000 } /* Comment.PreprocFile */
+.highlight .c1 { color: #008000 } /* Comment.Single */
+.highlight .cs { color: #008000 } /* Comment.Special */
+.highlight .ge { font-style: italic } /* Generic.Emph */
+.highlight .gh { font-weight: bold } /* Generic.Heading */
+.highlight .gp { font-weight: bold } /* Generic.Prompt */
+.highlight .gs { font-weight: bold } /* Generic.Strong */
+.highlight .gu { font-weight: bold } /* Generic.Subheading */
+.highlight .kc { color: #0000ff } /* Keyword.Constant */
+.highlight .kd { color: #0000ff } /* Keyword.Declaration */
+.highlight .kn { color: #0000ff } /* Keyword.Namespace */
+.highlight .kp { color: #0000ff } /* Keyword.Pseudo */
+.highlight .kr { color: #0000ff } /* Keyword.Reserved */
+.highlight .kt { color: #2b91af } /* Keyword.Type */
+.highlight .s { color: #a31515 } /* Literal.String */
+.highlight .nc { color: #2b91af } /* Name.Class */
+.highlight .ow { color: #0000ff } /* Operator.Word */
+.highlight .sa { color: #a31515 } /* Literal.String.Affix */
+.highlight .sb { color: #a31515 } /* Literal.String.Backtick */
+.highlight .sc { color: #a31515 } /* Literal.String.Char */
+.highlight .dl { color: #a31515 } /* Literal.String.Delimiter */
+.highlight .sd { color: #a31515 } /* Literal.String.Doc */
+.highlight .s2 { color: #a31515 } /* Literal.String.Double */
+.highlight .se { color: #a31515 } /* Literal.String.Escape */
+.highlight .sh { color: #a31515 } /* Literal.String.Heredoc */
+.highlight .si { color: #a31515 } /* Literal.String.Interpol */
+.highlight .sx { color: #a31515 } /* Literal.String.Other */
+.highlight .sr { color: #a31515 } /* Literal.String.Regex */
+.highlight .s1 { color: #a31515 } /* Literal.String.Single */
+.highlight .ss { color: #a31515 } /* Literal.String.Symbol */
+</style>
+    <style class="solara-template-css">/*
+path=/static/highlight-dark.css
+*/
+/* generated using: pygmentize -S vs -f html -S one-dark -a ".theme--dark.v-application .highlight" >! solara/server/static/highlight-dark.css
+   and then remove the overlapping first lines with highlight.css
+*/
+.theme--dark.v-application .highlight .hll { background-color: #ffffcc }
+.theme--dark.v-application .highlight { background: #1d1f22; color: #ABB2BF }
+.theme--dark.v-application .highlight .c { color: #7F848E } /* Comment */
+.theme--dark.v-application .highlight .err { color: #ABB2BF } /* Error */
+.theme--dark.v-application .highlight .esc { color: #ABB2BF } /* Escape */
+.theme--dark.v-application .highlight .g { color: #ABB2BF } /* Generic */
+.theme--dark.v-application .highlight .k { color: #C678DD } /* Keyword */
+.theme--dark.v-application .highlight .l { color: #ABB2BF } /* Literal */
+.theme--dark.v-application .highlight .n { color: #E06C75 } /* Name */
+.theme--dark.v-application .highlight .o { color: #56B6C2 } /* Operator */
+.theme--dark.v-application .highlight .x { color: #ABB2BF } /* Other */
+.theme--dark.v-application .highlight .p { color: #ABB2BF } /* Punctuation */
+.theme--dark.v-application .highlight .ch { color: #7F848E } /* Comment.Hashbang */
+.theme--dark.v-application .highlight .cm { color: #7F848E } /* Comment.Multiline */
+.theme--dark.v-application .highlight .cp { color: #7F848E } /* Comment.Preproc */
+.theme--dark.v-application .highlight .cpf { color: #7F848E } /* Comment.PreprocFile */
+.theme--dark.v-application .highlight .c1 { color: #7F848E } /* Comment.Single */
+.theme--dark.v-application .highlight .cs { color: #7F848E } /* Comment.Special */
+.theme--dark.v-application .highlight .gd { color: #ABB2BF } /* Generic.Deleted */
+.theme--dark.v-application .highlight .ge { color: #ABB2BF } /* Generic.Emph */
+.theme--dark.v-application .highlight .gr { color: #ABB2BF } /* Generic.Error */
+.theme--dark.v-application .highlight .gh { color: #ABB2BF } /* Generic.Heading */
+.theme--dark.v-application .highlight .gi { color: #ABB2BF } /* Generic.Inserted */
+.theme--dark.v-application .highlight .go { color: #ABB2BF } /* Generic.Output */
+.theme--dark.v-application .highlight .gp { color: #ABB2BF } /* Generic.Prompt */
+.theme--dark.v-application .highlight .gs { color: #ABB2BF } /* Generic.Strong */
+.theme--dark.v-application .highlight .gu { color: #ABB2BF } /* Generic.Subheading */
+.theme--dark.v-application .highlight .gt { color: #ABB2BF } /* Generic.Traceback */
+.theme--dark.v-application .highlight .kc { color: #E5C07B } /* Keyword.Constant */
+.theme--dark.v-application .highlight .kd { color: #C678DD } /* Keyword.Declaration */
+.theme--dark.v-application .highlight .kn { color: #C678DD } /* Keyword.Namespace */
+.theme--dark.v-application .highlight .kp { color: #C678DD } /* Keyword.Pseudo */
+.theme--dark.v-application .highlight .kr { color: #C678DD } /* Keyword.Reserved */
+.theme--dark.v-application .highlight .kt { color: #E5C07B } /* Keyword.Type */
+.theme--dark.v-application .highlight .ld { color: #ABB2BF } /* Literal.Date */
+.theme--dark.v-application .highlight .m { color: #D19A66 } /* Literal.Number */
+.theme--dark.v-application .highlight .s { color: #98C379 } /* Literal.String */
+.theme--dark.v-application .highlight .na { color: #E06C75 } /* Name.Attribute */
+.theme--dark.v-application .highlight .nb { color: #E5C07B } /* Name.Builtin */
+.theme--dark.v-application .highlight .nc { color: #E5C07B } /* Name.Class */
+.theme--dark.v-application .highlight .no { color: #E06C75 } /* Name.Constant */
+.theme--dark.v-application .highlight .nd { color: #61AFEF } /* Name.Decorator */
+.theme--dark.v-application .highlight .ni { color: #E06C75 } /* Name.Entity */
+.theme--dark.v-application .highlight .ne { color: #E06C75 } /* Name.Exception */
+.theme--dark.v-application .highlight .nf { color: #61AFEF; font-weight: bold } /* Name.Function */
+.theme--dark.v-application .highlight .nl { color: #E06C75 } /* Name.Label */
+.theme--dark.v-application .highlight .nn { color: #E06C75 } /* Name.Namespace */
+.theme--dark.v-application .highlight .nx { color: #E06C75 } /* Name.Other */
+.theme--dark.v-application .highlight .py { color: #E06C75 } /* Name.Property */
+.theme--dark.v-application .highlight .nt { color: #E06C75 } /* Name.Tag */
+.theme--dark.v-application .highlight .nv { color: #E06C75 } /* Name.Variable */
+.theme--dark.v-application .highlight .ow { color: #56B6C2 } /* Operator.Word */
+.theme--dark.v-application .highlight .p-Marker { color: #ABB2BF } /* Punctuation.Marker */
+.theme--dark.v-application .highlight .w { color: #ABB2BF } /* Text.Whitespace */
+.theme--dark.v-application .highlight .mb { color: #D19A66 } /* Literal.Number.Bin */
+.theme--dark.v-application .highlight .mf { color: #D19A66 } /* Literal.Number.Float */
+.theme--dark.v-application .highlight .mh { color: #D19A66 } /* Literal.Number.Hex */
+.theme--dark.v-application .highlight .mi { color: #D19A66 } /* Literal.Number.Integer */
+.theme--dark.v-application .highlight .mo { color: #D19A66 } /* Literal.Number.Oct */
+.theme--dark.v-application .highlight .sa { color: #98C379 } /* Literal.String.Affix */
+.theme--dark.v-application .highlight .sb { color: #98C379 } /* Literal.String.Backtick */
+.theme--dark.v-application .highlight .sc { color: #98C379 } /* Literal.String.Char */
+.theme--dark.v-application .highlight .dl { color: #98C379 } /* Literal.String.Delimiter */
+.theme--dark.v-application .highlight .sd { color: #98C379 } /* Literal.String.Doc */
+.theme--dark.v-application .highlight .s2 { color: #98C379 } /* Literal.String.Double */
+.theme--dark.v-application .highlight .se { color: #98C379 } /* Literal.String.Escape */
+.theme--dark.v-application .highlight .sh { color: #98C379 } /* Literal.String.Heredoc */
+.theme--dark.v-application .highlight .si { color: #98C379 } /* Literal.String.Interpol */
+.theme--dark.v-application .highlight .sx { color: #98C379 } /* Literal.String.Other */
+.theme--dark.v-application .highlight .sr { color: #98C379 } /* Literal.String.Regex */
+.theme--dark.v-application .highlight .s1 { color: #98C379 } /* Literal.String.Single */
+.theme--dark.v-application .highlight .ss { color: #98C379 } /* Literal.String.Symbol */
+.theme--dark.v-application .highlight .bp { color: #E5C07B } /* Name.Builtin.Pseudo */
+.theme--dark.v-application .highlight .fm { color: #56B6C2; font-weight: bold } /* Name.Function.Magic */
+.theme--dark.v-application .highlight .vc { color: #E06C75 } /* Name.Variable.Class */
+.theme--dark.v-application .highlight .vg { color: #E06C75 } /* Name.Variable.Global */
+.theme--dark.v-application .highlight .vi { color: #E06C75 } /* Name.Variable.Instance */
+.theme--dark.v-application .highlight .vm { color: #E06C75 } /* Name.Variable.Magic */
+.theme--dark.v-application .highlight .il { color: #D19A66 } /* Literal.Number.Integer.Long */
+</style>
+    <link rel="stylesheet" type="text/css" href="/static/assets/style.css?v=eb50ffa1d09f416e2f98dedc1b1296ae" class="solara-template-css">
+    <style id="jupyter-theme-css" class="solara-template-css">
+    </style>
+    <link rel="stylesheet" type="text/css" href="/static/assets/custom.css?v=14f00c0ac47f808c3ac3cbd655c9fab4" class="solara-template-css">
+
+    <script id="jupyter-config-data" type="application/json">
+    {
+        "baseUrl": "/jupyter/",
+        "kernelId": "1234"
+    }
+    </script>
+    <style class="solara-template-css">
+        html,
+body {
+    height: 100vh;
+}
+
+
+@keyframes spin {
+    0% {
+        transform: rotate(0deg);
+    }
+
+    100% {
+        transform: rotate(359deg);
+    }
+}
+
+@keyframes oscillate {
+    0% {
+        transform: scale(0.8);
+    }
+
+    50% {
+        transform: scale(1.0);
+    }
+
+    100% {
+        transform: scale(0.8);
+    }
+}
+
+#sun-spinner1 {
+    animation: spin 6s linear infinite;
+    padding: 10px;
+}
+
+#sun-spinner2 {
+    animation: spin 2s cubic-bezier(.79, .14, .15, .86) infinite;
+    padding: 10px;
+}
+
+#sun-spinner-container {
+    animation: oscillate 2s linear infinite;
+}
+
+@keyframes bounce-in {
+    0% {
+        transform: scale(0);
+    }
+
+    100% {
+        transform: scale(1);
+    }
+}
+
+@keyframes bounce-out {
+    0% {
+        transform: translateZ(0) scale(1);
+    }
+
+    100% {
+        transform: translateZ(0) scale(50);
+    }
+}
+
+.solara-transition-enter-active {
+    transition: opacity 0.5s ease;
+    /* animation: bounce-in 0.5s ease; */
+}
+
+.solara-transition-leave-active {
+    transition: opacity 0.5s ease;
+}
+
+.solara-transition-leave-active .solara-loader {
+    animation: bounce-out 0.5s ease;
+}
+
+.solara-transition-leave-active #sun-spinner-container {
+    animation: unset;
+}
+
+.solara-transition-leave-active h1 {
+    visibility: hidden;
+}
+
+.solara-transition-enter,
+.solara-transition-leave-to {
+    opacity: 0;
+}
+
+#sun-spinner-container {
+    overflow: hidden;
+}
+
+#loader-container {
+    width: 100vw;
+    height: 100vh;
+    position: absolute;
+    margin: 0;
+    padding: 0;
+    z-index: 998;
+    display: flex;
+    align-items: center;
+}
+
+#loader {
+    position: absolute;
+    text-align: center;
+    z-index: 1000;
+    overflow: hidden;
+}
+    </style>
+    <!-- Include Vuetify background colours so static html from SSG renders the right general colour theme
+        before first render. We remove these after Vue takes over rendering to avoid collisions -->
+    <style id="pre-render-theme">
+    .theme--light .v-sheet {
+        background-color: #fff;
+        border-color: #fff;
+        color: rgba(0,0,0,.87)
+    }
+
+    .theme--dark .v-sheet {
+        background-color: #1e1e1e;
+        border-color: #1e1e1e;
+        color: #fff
+    }
+</style>
+    
+
+</head>
+<script type="x-template" id="vue-app-template" style="display: none">
+    <v-app :key="forceUpdateTrigger" :class="loadingPage ? 'solara-page-loading' : ''">
+        <v-progress-linear :style="{visibility: (kernelBusyLong && isMounted) ? 'visible' : 'hidden'}"
+            :indeterminate="kernelBusyLong && isMounted"
+            absolute></v-progress-linear>
+        <v-alert v-if="needsRefresh || cancelAutoRefresh" type="warning" :border="vue3 ? 'start' : 'left'"
+            style="position: absolute; right: 0px; z-index: 100; left: 0px;">
+            <!-- vuetify 2 shows the same message in the refresh dialog below, so keep
+                 the generic text there to avoid saying it twice -->
+            <span v-if="vue3 && needsRefresh">Could not restore session. Please refresh the page.</span>
+            <span v-else>App is disconnected, and may not function properly. Please refresh the page.</span>
+        </v-alert>
+        
+        <transition name="solara-transition" :duration="{ enter: 500, leave: 500 }">
+    <div v-if="loading" id="loader-container">
+        <v-container id="loader" key="loader" class="solara-loader" fluid>
+            <v-row>
+                <v-col>
+                    <div id="sun-spinner-container">
+                        <!-- <img id="sun-spinner" height="100px" src="static/assets/favicon.svg" /> -->
+                        <svg xmlns="http://www.w3.org/2000/svg" version="1.1" xmlns:xlink="http://www.w3.org/1999/xlink"
+                            xmlns:svgjs="http://svgjs.com/svgjs" width="65" height="65"><svg width="65" height="65"
+                                viewBox="0 0 65 65" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                <path id="sun-spinner1" style="transform-origin: center;"
+                                    d="M57.11 30.64L61.47 17.87L48.7 13.51L42.76 1.39999L30.65 7.34999L17.87 2.97999L13.51 15.75L1.40002 21.7L7.35002 33.81L2.99002 46.58L15.76 50.94L21.71 63.06L33.82 57.11L46.59 61.47L50.95 48.7L63.06 42.75L57.11 30.64ZM54.26 34.39L34.39 54.26C33.19 55.46 31.25 55.46 30.05 54.26L10.2 34.4C9.00002 33.2 9.00002 31.26 10.2 30.07L30.06 10.2C31.26 8.99999 33.2 8.99999 34.4 10.2L54.27 30.07C55.47 31.27 55.47 33.21 54.27 34.4L54.26 34.39Z"
+                                    fill="#FFCF64"></path>
+                                <path id="sun-spinner2" style="transform-origin: center;"
+                                    d="M53.62 19.42L51.65 6.07L38.3 8.04L27.46 0L19.42 10.84L6.07 12.82L8.04 26.17L0 37L10.84 45.04L12.81 58.39L26.16 56.42L37 64.46L45.04 53.62L58.39 51.64L56.42 38.29L64.46 27.45L53.62 19.4V19.42ZM52.8 24.06L44.24 50.82C43.72 52.43 42 53.32 40.39 52.81L13.63 44.25C12.02 43.74 11.13 42.01 11.64 40.4L20.21 13.64C20.72 12.03 22.45 11.14 24.06 11.65L50.82 20.21C52.43 20.72 53.32 22.45 52.81 24.06H52.8Z"
+                                    fill="#FF8C3E"></path>
+                            </svg>
+                        </svg>
+
+                    </div>
+                    <h1>{{ loading_text }}</h1>
+
+                </v-col>
+            </v-row>
+        </v-container>
+        <div style="right: 50px; bottom: 10px; position: absolute;">
+            <b>Made with <a href="https://solara.dev">Solara</a></b>
+        </div>
+    </div>
+    <div v-else>
+        <jupyter-widget-mount-point v-if="!remounting" :key="remountKey" mount-id="solara-main">
+            A widget with mount-id="solara-main" should go here
+        </jupyter-widget-mount-point>
+        <div v-if="showBanner" style="position: absolute; right: 0px; bottom: 0px; padding: 10px;">
+            <b>This website runs on <a href="https://solara.dev">Solara</a></b>
+        </div>
+    </div>
+</transition>
+
+        <v-overlay style="z-index: 100002;" v-bind="vue3 ? { modelValue: (connectionStatus != 'connected') && wasConnected && !needsRefresh && !cancelAutoRefresh } : { value: (connectionStatus != 'connected') && wasConnected && !needsRefresh && !cancelAutoRefresh }">
+            <v-progress-circular indeterminate size="128" style="text-align: center;">Server
+                disconnected.</v-progress-circular>
+        </v-overlay>
+
+        <!-- soft-remount indicator (§6.2/§6.3): while the app re-runs on the new instance the mount
+             point is withheld from the DOM (see the loader templates), so we show a spinner here
+             instead of letting the empty mount-point placeholder flash through. Not the full loader. -->
+        <v-overlay style="z-index: 100001;" v-bind="vue3 ? { modelValue: remounting } : { value: remounting }" opacity="0.9">
+            <div style="text-align: center;">
+                <v-progress-circular indeterminate size="64" width="4"></v-progress-circular>
+                <div style="margin-top: 16px;">Restoring session…</div>
+            </div>
+        </v-overlay>
+
+        <v-dialog v-if="!vue3" v-model="needsRefresh" width="500">
+            <v-card>
+                <v-card-title class="text-h5 grey lighten-2">Please refresh the page</v-card-title>
+
+                
+                <v-card-text>
+                    Could not restore session. Please refresh.
+                </v-card-text>
+                
+
+                <v-divider></v-divider>
+
+                <v-card-actions>
+                    <v-spacer></v-spacer>
+                    <v-btn color="secondary" text @click="reload()">
+                        Refresh now
+                    </v-btn>
+                    <v-btn color="primary" text @click="setCancelAutoRefresh()">
+                        Cancel
+                    </v-btn>
+                </v-card-actions>
+            </v-card>
+        </v-dialog>
+        <v-menu v-if="debug && solaraDebugMessages && solaraDebugMessages.length" offset-y top
+            :close-on-content-click="false">
+            <template v-slot:activator="{ on }">
+                <v-btn text v-on="on" style="position: fixed; bottom: 8px; right: 8px">
+                    <span style="color: red">{{ solaraDebugMessages.length }}</span>
+                    <v-icon right large color="red">mdi-bug-outline</v-icon>
+                </v-btn>
+            </template>
+            <v-sheet class="pa-2" style="overflow: auto; max-height: 80vh">
+                <div style="display: flex" v-for="message in solaraDebugMessages" :key="message.cell" class="pa-2">
+                    <div style="width: 50px">[{{ message.cell }}]</div>
+                    <div v-if="message.traceback" class="jp-RenderedText jp-OutputArea-output"
+                        data-mime-type="application/vnd.jupyter.stderr">
+                        <pre v-html="message.traceback" class="pa-2"></pre>
+                    </div>
+                    <pre v-else><span :style="message.name === 'stderr' ? 'background-color: var(--jp-rendermime-error-background)' : ''"
+                                class="pa-2"
+                            >{{ message.text }}</span>
+                    </pre>
+                </div>
+                <div class="d-flex justify-end">
+                    <v-tooltip top>
+                        <template v-slot:activator="{ on, attrs }">
+                            <v-btn icon v-bind="attrs" v-on="on" @click="solaraDebugMessages = []">
+                                <v-icon>mdi-trash-can-outline</v-icon>
+                            </v-btn>
+                        </template>
+                        <span>Clear messages</span>
+                    </v-tooltip>
+                </div>
+            </v-sheet>
+        </v-menu>
+
+        <!-- <v-menu v-if="debug && outputMessages && outputMessages.length" offset-y top
+            :close-on-content-click="false">
+            <template v-slot:activator="{ on }">
+                <v-btn text v-on="on" style="position: fixed; top: 8px; right: 8px">
+                    <span style="color: #333">{{ outputMessages.length }}</span>
+                    <v-icon right large color="#333">mdi-information-outline</v-icon>
+                </v-btn>
+            </template>
+            <v-sheet class="pa-2" style="overflow: auto; max-height: 80vh">
+                <div style="display: flex" v-for="message in outputMessages" :key="message.cell" class="pa-2">
+                    <div style="width: 50px">[{{ message.cell }}]</div>
+                    <div v-if="message.traceback" class="jp-RenderedText jp-OutputArea-output"
+                        data-mime-type="application/vnd.jupyter.stderr">
+                        <pre v-html="message.traceback" class="pa-2"></pre>
+                    </div>
+                    <pre v-else><span :style="message.name === 'stderr' ? 'background-color: var(--jp-rendermime-error-background)' : ''"
+                                class="pa-2"
+                            >{{ message.text }}</span>
+                    </pre>
+                </div>
+                <div class="d-flex justify-end">
+                    <v-tooltip top>
+                        <template v-slot:activator="{ on, attrs }">
+                            <v-btn icon v-bind="attrs" v-on="on" @click="outputMessages = []">
+                                <v-icon>mdi-trash-can-outline</v-icon>
+                            </v-btn>
+                        </template>
+                        <span>Clear messages</span>
+                    </v-tooltip>
+                </div>
+            </v-sheet>
+        </v-menu> -->
+    </v-app>
+</script>
+<body data-base-url="/jupyter/">
+    
+    
+    
+    <div id="app" class="v-application v-application--is-ltr theme--light" data-app="true">
+    
+        <div class="v-application--wrap"><div aria-valuemax="100" aria-valuemin="0" aria-valuenow="0" class="v-progress-linear v-progress-linear--absolute theme--light" role="progressbar" style="height: 4px; visibility: hidden;"><div class="v-progress-linear__background primary" style="opacity: 0.3; left: 0%; width: 100%;"></div><div class="v-progress-linear__buffer"></div><div class="v-progress-linear__determinate primary" style="width: 0%;"></div></div> <!-- --> <div><div tag="div"><div class="v-sheet theme--light elevation-0 d-flex" style="flex-direction: column; align-items: stretch; flex-grow: 1;"><span></span><div style="height: 100vh;" tag="div"><div class="v-sheet theme--light elevation-0 d-flex" style="flex-direction: row; align-items: stretch; flex-grow: 1;"><nav class="v-navigation-drawer v-navigation-drawer--clipped v-navigation-drawer--fixed v-navigation-drawer--open theme--light solara-content-main" data-booted="true" style="height: 100vh; top: 64px; max-height: calc(100% - 64px); transform: translateX(0%); width: min-content; min-width: 400px; max-width: 600px;"><div class="v-navigation-drawer__content"><div style="padding: 12px; height: 100%;" tag="div"><div class="v-sheet theme--light elevation-0 d-flex ma-0" style="flex-direction: column; align-items: stretch; row-gap: 12px;"><div class="v-input v-input--is-label-active v-input--is-dirty theme--light v-text-field v-text-field--is-booted v-select v-select--is-multi"><div class="v-input__control"><div aria-expanded="false" aria-haspopup="listbox" aria-owns="list-24" class="v-input__slot" role="button"><div class="v-select__slot"><label class="v-label v-label--active theme--light" for="input-24" style="left: 0px; right: auto; position: absolute;">District</label><div class="v-select__selections"><div class="v-select__selection v-select__selection--comma">Bayview, </div><div class="v-select__selection v-select__selection--comma">Northern</div><input aria-readonly="false" autocomplete="off" id="input-24" readonly="readonly" type="text"/></div><div class="v-input__append-inner"><div class="v-input__icon v-input__icon--append"><i aria-hidden="true" class="v-icon notranslate mdi mdi-menu-down theme--light"></i></div></div><input type="hidden" value="Bayview,Northern"/></div><div class="v-menu"><!-- --></div></div><div class="v-text-field__details"><div class="v-messages theme--light"><div class="v-messages__wrapper"></div></div></div></div></div><div class="v-input v-input--is-label-active v-input--is-dirty theme--light v-text-field v-text-field--is-booted v-select v-select--is-multi"><div class="v-input__control"><div aria-expanded="false" aria-haspopup="listbox" aria-owns="list-30" class="v-input__slot" role="button"><div class="v-select__slot"><label class="v-label v-label--active theme--light" for="input-30" style="left: 0px; right: auto; position: absolute;">Category</label><div class="v-select__selections"><div class="v-select__selection v-select__selection--comma">Vandalism, </div><div class="v-select__selection v-select__selection--comma">Assault, </div><div class="v-select__selection v-select__selection--comma">Robbery</div><input aria-readonly="false" autocomplete="off" id="input-30" readonly="readonly" type="text"/></div><div class="v-input__append-inner"><div class="v-input__icon v-input__icon--append"><i aria-hidden="true" class="v-icon notranslate mdi mdi-menu-down theme--light"></i></div></div><input type="hidden" value="Vandalism,Assault,Robbery"/></div><div class="v-menu"><!-- --></div></div><div class="v-text-field__details"><div class="v-messages theme--light"><div class="v-messages__wrapper"></div></div></div></div></div><span tag="span">Maximum number of rows to show on map</span><div class="v-input v-input--hide-details v-input--is-label-active v-input--is-dirty theme--light v-input__slider"><div class="v-input__control"><div class="v-input__slot"><div class="v-slider v-slider--horizontal theme--light"><input id="input-37" readonly="readonly" tabindex="-1" value="100"/><div class="v-slider__track-container"><div class="v-slider__track-background primary lighten-3" style="right: 0px; width: calc(90.0901%);"></div><div class="v-slider__track-fill primary" style="left: 0px; right: auto; width: 9.90991%;"></div></div><div aria-label="" aria-orientation="horizontal" aria-readonly="false" aria-valuemax="1000" aria-valuemin="1" aria-valuenow="100" class="v-slider__thumb-container v-slider__thumb-container--show-label primary--text" role="slider" style="left: 9.90991%;" tabindex="0"><div class="v-slider__thumb primary"></div><div class="v-slider__thumb-label-container" style="display: none;"><div class="v-slider__thumb-label primary" style="height: 32px; width: 32px; transform: translateY(-20%) translateY(-12px) translateX(-50%) rotate(45deg);"><div><span>100</span></div></div></div></div></div></div></div></div></div></div></div><div class="v-navigation-drawer__border"></div></nav></div><header class="v-sheet v-sheet--tile theme--dark v-toolbar v-app-bar v-app-bar--clipped v-app-bar--fixed primary" data-booted="true" style="height: 64px; margin-top: 0px; transform: translateY(0px); left: 0px; right: 0px;"><div class="v-toolbar__content" style="height: 64px;"><button class="v-app-bar__nav-icon v-btn v-btn--flat v-btn--icon v-btn--round theme--dark v-size--default" type="button"><span class="v-btn__content"><i aria-hidden="true" class="v-icon notranslate mdi mdi-menu theme--dark"></i></span></button><div class="v-toolbar__title">Jupyter Dashboard 1</div><div class="spacer"></div></div></header><main class="v-content solara-content-main" data-booted="true" style="padding: 64px 0px 0px 400px; height: 100%;"><div class="v-content__wrap"><div style="height: 100%; max-height: 100%; overflow: auto; padding: 12px;" tag="div"><div class="solara-autorouter-content" tag="div"><span style="display: none;">Jupyter Dashboard 1</span><div class="v-sheet theme--light elevation-0 d-flex ma-0" style="flex-direction: column; align-items: stretch; row-gap: 12px;"><div tag="div"></div><div class="v-sheet theme--light elevation-0 d-flex ma-0" style="flex-direction: column; align-items: stretch; row-gap: 12px;"><div class="v-alert v-sheet theme--light v-alert--outlined v-alert--text warning--text" role="alert"><div class="v-alert__wrapper"><i aria-hidden="true" class="v-icon notranslate v-alert__icon mdi mdi-exclamation theme--light warning--text"></i><div class="v-alert__content">Only showing the first 100 of 427 crimes on map</div></div></div><div class="v-sheet theme--light elevation-0 d-flex ma-0" style="flex-direction: column; align-items: stretch; row-gap: 12px; max-height: 400px;"><div style="height: 100%;"><div class="lm-Widget p-Widget lm-Panel p-Panel jupyter-widgets widget-output"><div class="lm-Widget p-Widget jp-OutputArea"><div class="lm-Widget p-Widget lm-Panel p-Panel jp-OutputArea-child"><div class="lm-Widget p-Widget jp-OutputPrompt jp-OutputArea-prompt"></div><div class="lm-Widget p-Widget jp-RenderedHTMLCommon jp-RenderedHTML jp-mod-trusted jp-OutputArea-output" data-mime-type="text/html"><div style="width:100%;"><div style="position:relative;width:100%;height:0;padding-bottom:60%;"><span style="color:#565656">Make this Notebook Trusted to load map: File -&gt; Trust Notebook</span><iframe allowfullscreen="" mozallowfullscreen="" srcdoc='&lt;!DOCTYPE html&gt;
+&lt;html&gt;
+&lt;head&gt;
+    
+    &lt;meta http-equiv="content-type" content="text/html; charset=UTF-8" /&gt;
+    &lt;script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.3/dist/leaflet.js"&gt;&lt;/script&gt;
+    &lt;script src="https://code.jquery.com/jquery-3.7.1.min.js"&gt;&lt;/script&gt;
+    &lt;script src="https://cdn.jsdelivr.net/npm/bootstrap@5.2.2/dist/js/bootstrap.bundle.min.js"&gt;&lt;/script&gt;
+    &lt;script src="https://cdnjs.cloudflare.com/ajax/libs/Leaflet.awesome-markers/2.0.2/leaflet.awesome-markers.js"&gt;&lt;/script&gt;
+    &lt;link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.3/dist/leaflet.css"/&gt;
+    &lt;link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.2.2/dist/css/bootstrap.min.css"/&gt;
+    &lt;link rel="stylesheet" href="https://netdna.bootstrapcdn.com/bootstrap/3.0.0/css/bootstrap-glyphicons.css"/&gt;
+    &lt;link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.2.0/css/all.min.css"/&gt;
+    &lt;link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/Leaflet.awesome-markers/2.0.2/leaflet.awesome-markers.css"/&gt;
+    &lt;link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/python-visualization/folium/folium/templates/leaflet.awesome.rotate.min.css"/&gt;
+    
+            &lt;meta name="viewport" content="width=device-width,
+                initial-scale=1.0, maximum-scale=1.0, user-scalable=no" /&gt;
+            &lt;style&gt;
+                #map_0a9793a37ee2ae7c6fe18e3635a85dfe {
+                    position: relative;
+                    width: 100.0%;
+                    height: 400.0px;
+                    left: 0.0%;
+                    top: 0.0%;
+                }
+                .leaflet-container { font-size: 1rem; }
+            &lt;/style&gt;
+
+            &lt;style&gt;html, body {
+                width: 100%;
+                height: 100%;
+                margin: 0;
+                padding: 0;
+            }
+            &lt;/style&gt;
+
+            &lt;style&gt;#map {
+                position:absolute;
+                top:0;
+                bottom:0;
+                right:0;
+                left:0;
+                }
+            &lt;/style&gt;
+
+            &lt;script&gt;
+                L_NO_TOUCH = false;
+                L_DISABLE_3D = false;
+            &lt;/script&gt;
+
+        
+    &lt;script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.1.0/leaflet.markercluster.js"&gt;&lt;/script&gt;
+    &lt;link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.1.0/MarkerCluster.css"/&gt;
+    &lt;link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.1.0/MarkerCluster.Default.css"/&gt;
+&lt;/head&gt;
+&lt;body&gt;
+    
+    
+            &lt;div class="folium-map" id="map_0a9793a37ee2ae7c6fe18e3635a85dfe" &gt;&lt;/div&gt;
+        
+&lt;/body&gt;
+&lt;script&gt;
+    
+    
+            var map_0a9793a37ee2ae7c6fe18e3635a85dfe = L.map(
+                "map_0a9793a37ee2ae7c6fe18e3635a85dfe",
+                {
+                    center: [37.77, -122.42],
+                    crs: L.CRS.EPSG3857,
+                    ...{
+  "zoom": 12,
+  "zoomControl": true,
+  "preferCanvas": false,
+}
+
+                }
+            );
+
+            
+
+        
+    
+            var tile_layer_7c62d02b78240f7864aa504decc13e4f = L.tileLayer(
+                "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+                {
+  "minZoom": 0,
+  "maxZoom": 19,
+  "maxNativeZoom": 19,
+  "noWrap": false,
+  "attribution": "\u0026copy; \u003ca href=\"https://www.openstreetmap.org/copyright\"\u003eOpenStreetMap\u003c/a\u003e contributors",
+  "subdomains": "abc",
+  "detectRetina": false,
+  "tms": false,
+  "opacity": 1,
+}
+
+            );
+        
+    
+            tile_layer_7c62d02b78240f7864aa504decc13e4f.addTo(map_0a9793a37ee2ae7c6fe18e3635a85dfe);
+        
+    
+            var marker_cluster_415a11666eed13ae477493f50017a729 = L.markerClusterGroup(
+                {
+}
+            );
+        
+    
+            var marker_eb9e14909259bf39210d6e0577864cf4 = L.marker(
+                [37.8016108699901, -122.441398221863],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_4e5547313bfbd039dde1a8ae4aa2804f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_0b4175d797244514ac8b67910736499a = $(`&lt;div id="html_0b4175d797244514ac8b67910736499a" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_4e5547313bfbd039dde1a8ae4aa2804f.setContent(html_0b4175d797244514ac8b67910736499a);
+            
+        
+
+        marker_eb9e14909259bf39210d6e0577864cf4.bindPopup(popup_4e5547313bfbd039dde1a8ae4aa2804f)
+        ;
+
+        
+    
+    
+            var marker_87f6414a15fa040e1fe709c9cc96d29f = L.marker(
+                [37.773037747039, -122.430630284155],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_a9b95059d8115d3581ffadc24541acde = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c8de7770189860776cacaab911252970 = $(`&lt;div id="html_c8de7770189860776cacaab911252970" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_a9b95059d8115d3581ffadc24541acde.setContent(html_c8de7770189860776cacaab911252970);
+            
+        
+
+        marker_87f6414a15fa040e1fe709c9cc96d29f.bindPopup(popup_a9b95059d8115d3581ffadc24541acde)
+        ;
+
+        
+    
+    
+            var marker_b5bb7c9bada1ca2ae1b423809c5c030d = L.marker(
+                [37.789163624599794, -122.431378676586],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_95fe35e5c39a29baf645f5256b618138 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c96ed69968931b493a1062991806014a = $(`&lt;div id="html_c96ed69968931b493a1062991806014a" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_95fe35e5c39a29baf645f5256b618138.setContent(html_c96ed69968931b493a1062991806014a);
+            
+        
+
+        marker_b5bb7c9bada1ca2ae1b423809c5c030d.bindPopup(popup_95fe35e5c39a29baf645f5256b618138)
+        ;
+
+        
+    
+    
+            var marker_f3e30736d86c482ec82c9c3b8e71b357 = L.marker(
+                [37.7661917267111, -122.400756349771],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_aee3cd73db89f9bd8fd8128343a0af92 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_d89f471f5293635d820d29db6b0d715a = $(`&lt;div id="html_d89f471f5293635d820d29db6b0d715a" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_aee3cd73db89f9bd8fd8128343a0af92.setContent(html_d89f471f5293635d820d29db6b0d715a);
+            
+        
+
+        marker_f3e30736d86c482ec82c9c3b8e71b357.bindPopup(popup_aee3cd73db89f9bd8fd8128343a0af92)
+        ;
+
+        
+    
+    
+            var marker_b17825fe42c1473b1eafe17c04c0ccc3 = L.marker(
+                [37.761981795416006, -122.395567457366],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_35209702e8e856db879052060438ca0f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_f72a710e05c1609423d9922c35358f84 = $(`&lt;div id="html_f72a710e05c1609423d9922c35358f84" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_35209702e8e856db879052060438ca0f.setContent(html_f72a710e05c1609423d9922c35358f84);
+            
+        
+
+        marker_b17825fe42c1473b1eafe17c04c0ccc3.bindPopup(popup_35209702e8e856db879052060438ca0f)
+        ;
+
+        
+    
+    
+            var marker_bece74a33ee650d64e748b6ee8c4b05a = L.marker(
+                [37.7955038710773, -122.421608893207],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_60cd101710b5027d8255dfe785ccc919 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_5ac65eb5d24a270acf7a14f0c459bd84 = $(`&lt;div id="html_5ac65eb5d24a270acf7a14f0c459bd84" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_60cd101710b5027d8255dfe785ccc919.setContent(html_5ac65eb5d24a270acf7a14f0c459bd84);
+            
+        
+
+        marker_bece74a33ee650d64e748b6ee8c4b05a.bindPopup(popup_60cd101710b5027d8255dfe785ccc919)
+        ;
+
+        
+    
+    
+            var marker_6759ae72cda7dd86bd467714d14e3c43 = L.marker(
+                [37.7383338978754, -122.385135095076],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_48a38dc8a4f59a76964322b10d812198 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_0daca18c3b5fd213209c5fabfa345199 = $(`&lt;div id="html_0daca18c3b5fd213209c5fabfa345199" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_48a38dc8a4f59a76964322b10d812198.setContent(html_0daca18c3b5fd213209c5fabfa345199);
+            
+        
+
+        marker_6759ae72cda7dd86bd467714d14e3c43.bindPopup(popup_48a38dc8a4f59a76964322b10d812198)
+        ;
+
+        
+    
+    
+            var marker_76bcb159f393836030958515d8f4f412 = L.marker(
+                [37.7840676683775, -122.420906968642],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_1a5d794dfa5f4afe7b69834f5ea6eb9f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_ffbce874c71ca76e923a397cb1253acd = $(`&lt;div id="html_ffbce874c71ca76e923a397cb1253acd" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_1a5d794dfa5f4afe7b69834f5ea6eb9f.setContent(html_ffbce874c71ca76e923a397cb1253acd);
+            
+        
+
+        marker_76bcb159f393836030958515d8f4f412.bindPopup(popup_1a5d794dfa5f4afe7b69834f5ea6eb9f)
+        ;
+
+        
+    
+    
+            var marker_2e679879037702ff12b2667eaf4cb59b = L.marker(
+                [37.798968887758, -122.420690670534],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_5e19efee27b1f93c20bca14bacf9a5df = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_7d65884d5b9fad7d54133b6d3f2c8c2e = $(`&lt;div id="html_7d65884d5b9fad7d54133b6d3f2c8c2e" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_5e19efee27b1f93c20bca14bacf9a5df.setContent(html_7d65884d5b9fad7d54133b6d3f2c8c2e);
+            
+        
+
+        marker_2e679879037702ff12b2667eaf4cb59b.bindPopup(popup_5e19efee27b1f93c20bca14bacf9a5df)
+        ;
+
+        
+    
+    
+            var marker_4cd3be95f45b04f86b6dce82ed22c099 = L.marker(
+                [37.8021188073432, -122.429831277476],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_1f2146b4bc6e3a82ddcfb67eedbca32b = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_9a97110fd192200be8c15c66c247c759 = $(`&lt;div id="html_9a97110fd192200be8c15c66c247c759" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_1f2146b4bc6e3a82ddcfb67eedbca32b.setContent(html_9a97110fd192200be8c15c66c247c759);
+            
+        
+
+        marker_4cd3be95f45b04f86b6dce82ed22c099.bindPopup(popup_1f2146b4bc6e3a82ddcfb67eedbca32b)
+        ;
+
+        
+    
+    
+            var marker_85b90efaae70d5c768a85f11633cbce8 = L.marker(
+                [37.758002166458894, -122.387316279433],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_c317ae2f54d8ac9d7994baea29493136 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_5ce39071b12c5cbdfeabe88b7ea1c824 = $(`&lt;div id="html_5ce39071b12c5cbdfeabe88b7ea1c824" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_c317ae2f54d8ac9d7994baea29493136.setContent(html_5ce39071b12c5cbdfeabe88b7ea1c824);
+            
+        
+
+        marker_85b90efaae70d5c768a85f11633cbce8.bindPopup(popup_c317ae2f54d8ac9d7994baea29493136)
+        ;
+
+        
+    
+    
+            var marker_24cb1e075d7faabd3db4266fe899e05f = L.marker(
+                [37.7843533426568, -122.432914603494],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_894155e671e70e4a14e53e899baf8576 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c149299d03cefc8ef993303b1109529b = $(`&lt;div id="html_c149299d03cefc8ef993303b1109529b" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_894155e671e70e4a14e53e899baf8576.setContent(html_c149299d03cefc8ef993303b1109529b);
+            
+        
+
+        marker_24cb1e075d7faabd3db4266fe899e05f.bindPopup(popup_894155e671e70e4a14e53e899baf8576)
+        ;
+
+        
+    
+    
+            var marker_0ba2a55593a49230d5835c115ddc465c = L.marker(
+                [37.7395687066051, -122.387313799871],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_b8bd159c32aa5f80d7b00cfb15ad7332 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_475f3a4ad2ef55d9aac3741b4a9b15ff = $(`&lt;div id="html_475f3a4ad2ef55d9aac3741b4a9b15ff" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_b8bd159c32aa5f80d7b00cfb15ad7332.setContent(html_475f3a4ad2ef55d9aac3741b4a9b15ff);
+            
+        
+
+        marker_0ba2a55593a49230d5835c115ddc465c.bindPopup(popup_b8bd159c32aa5f80d7b00cfb15ad7332)
+        ;
+
+        
+    
+    
+            var marker_fdc72d1282d8a94304f8ced457ebe0ba = L.marker(
+                [37.7815325510309, -122.42815115473],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_9042feddba2a16997da1cdc5b963ac0a = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_66121f35f97ade1ae7ead76b465eaac2 = $(`&lt;div id="html_66121f35f97ade1ae7ead76b465eaac2" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_9042feddba2a16997da1cdc5b963ac0a.setContent(html_66121f35f97ade1ae7ead76b465eaac2);
+            
+        
+
+        marker_fdc72d1282d8a94304f8ced457ebe0ba.bindPopup(popup_9042feddba2a16997da1cdc5b963ac0a)
+        ;
+
+        
+    
+    
+            var marker_92565ff4d077508f26eef28b5af4bf05 = L.marker(
+                [37.7815338127818, -122.423918786916],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_c7fe84878bca7dcd12581abb84b22fde = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c02e1a7a30e2516daca336a5c2b3e4bb = $(`&lt;div id="html_c02e1a7a30e2516daca336a5c2b3e4bb" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_c7fe84878bca7dcd12581abb84b22fde.setContent(html_c02e1a7a30e2516daca336a5c2b3e4bb);
+            
+        
+
+        marker_92565ff4d077508f26eef28b5af4bf05.bindPopup(popup_c7fe84878bca7dcd12581abb84b22fde)
+        ;
+
+        
+    
+    
+            var marker_bf14021a7635f5ab543833793a8b1140 = L.marker(
+                [37.78775706024111, -122.420120319204],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_065e965c798ab824df3c0fc24c1e28d7 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_af71cddd691b728f32ff10972b9dd226 = $(`&lt;div id="html_af71cddd691b728f32ff10972b9dd226" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_065e965c798ab824df3c0fc24c1e28d7.setContent(html_af71cddd691b728f32ff10972b9dd226);
+            
+        
+
+        marker_bf14021a7635f5ab543833793a8b1140.bindPopup(popup_065e965c798ab824df3c0fc24c1e28d7)
+        ;
+
+        
+    
+    
+            var marker_e8f9deed247bf915d369f27547e3f250 = L.marker(
+                [37.7318198889718, -122.405412091734],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_696f3d6f227d1a2b2c3426116dfb6c96 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_b364fbbdf7cf6cdf10c60a0d560fa116 = $(`&lt;div id="html_b364fbbdf7cf6cdf10c60a0d560fa116" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_696f3d6f227d1a2b2c3426116dfb6c96.setContent(html_b364fbbdf7cf6cdf10c60a0d560fa116);
+            
+        
+
+        marker_e8f9deed247bf915d369f27547e3f250.bindPopup(popup_696f3d6f227d1a2b2c3426116dfb6c96)
+        ;
+
+        
+    
+    
+            var marker_797ee3f76f1654eb0eecb6301d039efc = L.marker(
+                [37.788018555829, -122.426077177375],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_d83a9b5604cbb7f75a0f7cb2fe2bc56b = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_8f6a94480cb4579800debd9ba0cc6ab8 = $(`&lt;div id="html_8f6a94480cb4579800debd9ba0cc6ab8" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_d83a9b5604cbb7f75a0f7cb2fe2bc56b.setContent(html_8f6a94480cb4579800debd9ba0cc6ab8);
+            
+        
+
+        marker_797ee3f76f1654eb0eecb6301d039efc.bindPopup(popup_d83a9b5604cbb7f75a0f7cb2fe2bc56b)
+        ;
+
+        
+    
+    
+            var marker_73b80e79a6f9a07055a0503bf19ca049 = L.marker(
+                [37.7803089893403, -122.417777932619],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_2bc0141eabc57a4f0eeb122a88937a97 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_a0a0652eebde608a60d58ef0eb288eef = $(`&lt;div id="html_a0a0652eebde608a60d58ef0eb288eef" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_2bc0141eabc57a4f0eeb122a88937a97.setContent(html_a0a0652eebde608a60d58ef0eb288eef);
+            
+        
+
+        marker_73b80e79a6f9a07055a0503bf19ca049.bindPopup(popup_2bc0141eabc57a4f0eeb122a88937a97)
+        ;
+
+        
+    
+    
+            var marker_1633c67b44bc2e67d19c8415a5ab78f6 = L.marker(
+                [37.7482203413295, -122.402767417355],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_72ca08dce6ece6e1d57935a0310b10b8 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_6c94a815075febed24d30df2d6bb9ac5 = $(`&lt;div id="html_6c94a815075febed24d30df2d6bb9ac5" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_72ca08dce6ece6e1d57935a0310b10b8.setContent(html_6c94a815075febed24d30df2d6bb9ac5);
+            
+        
+
+        marker_1633c67b44bc2e67d19c8415a5ab78f6.bindPopup(popup_72ca08dce6ece6e1d57935a0310b10b8)
+        ;
+
+        
+    
+    
+            var marker_3a34e1ca5ab374720205327a2e93286c = L.marker(
+                [37.7304096808335, -122.378494173975],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_e10a39a691df146f21990899c3b929a6 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_e09d21ca974c76bfb8cd4c9f505aab70 = $(`&lt;div id="html_e09d21ca974c76bfb8cd4c9f505aab70" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_e10a39a691df146f21990899c3b929a6.setContent(html_e09d21ca974c76bfb8cd4c9f505aab70);
+            
+        
+
+        marker_3a34e1ca5ab374720205327a2e93286c.bindPopup(popup_e10a39a691df146f21990899c3b929a6)
+        ;
+
+        
+    
+    
+            var marker_3ac243339ae5ca9f393420a9abffbfaa = L.marker(
+                [37.7356138034783, -122.401968361773],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_ed4edd109436adc4b98f166a534fcb80 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_8828d1b9f716fb5f108cb9b1e83a45e5 = $(`&lt;div id="html_8828d1b9f716fb5f108cb9b1e83a45e5" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_ed4edd109436adc4b98f166a534fcb80.setContent(html_8828d1b9f716fb5f108cb9b1e83a45e5);
+            
+        
+
+        marker_3ac243339ae5ca9f393420a9abffbfaa.bindPopup(popup_ed4edd109436adc4b98f166a534fcb80)
+        ;
+
+        
+    
+    
+            var marker_173203e7d1a1482ece1cf9c6d3988916 = L.marker(
+                [37.7854378471968, -122.417885441042],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_1d91e8632c72f1de8c407289c3f07a60 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_65f6f839df276a1735835e6d7dc7b0ff = $(`&lt;div id="html_65f6f839df276a1735835e6d7dc7b0ff" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_1d91e8632c72f1de8c407289c3f07a60.setContent(html_65f6f839df276a1735835e6d7dc7b0ff);
+            
+        
+
+        marker_173203e7d1a1482ece1cf9c6d3988916.bindPopup(popup_1d91e8632c72f1de8c407289c3f07a60)
+        ;
+
+        
+    
+    
+            var marker_6ea79f11598f78a15de3d8f3f6937c3c = L.marker(
+                [37.787075403993, -122.421663714433],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_6cf2ace614026c06b9996e6781db6afd = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c07abe51d9d73fea2fe3a5f5f9b6b70e = $(`&lt;div id="html_c07abe51d9d73fea2fe3a5f5f9b6b70e" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_6cf2ace614026c06b9996e6781db6afd.setContent(html_c07abe51d9d73fea2fe3a5f5f9b6b70e);
+            
+        
+
+        marker_6ea79f11598f78a15de3d8f3f6937c3c.bindPopup(popup_6cf2ace614026c06b9996e6781db6afd)
+        ;
+
+        
+    
+    
+            var marker_463a197e3ac4408f62071c9596bae4a2 = L.marker(
+                [37.7752311468558, -122.420962747171],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_59c1462412fba4511052135cf3e796a1 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_3eca931dfee388d4ef7f58158e3628f7 = $(`&lt;div id="html_3eca931dfee388d4ef7f58158e3628f7" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_59c1462412fba4511052135cf3e796a1.setContent(html_3eca931dfee388d4ef7f58158e3628f7);
+            
+        
+
+        marker_463a197e3ac4408f62071c9596bae4a2.bindPopup(popup_59c1462412fba4511052135cf3e796a1)
+        ;
+
+        
+    
+    
+            var marker_16145fff45087eff2694157252e441d7 = L.marker(
+                [37.7898100005704, -122.433800051784],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_53beda7ca28de64712027702531a5154 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c87b34ef5bdce775edb6f127db5cce91 = $(`&lt;div id="html_c87b34ef5bdce775edb6f127db5cce91" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_53beda7ca28de64712027702531a5154.setContent(html_c87b34ef5bdce775edb6f127db5cce91);
+            
+        
+
+        marker_16145fff45087eff2694157252e441d7.bindPopup(popup_53beda7ca28de64712027702531a5154)
+        ;
+
+        
+    
+    
+            var marker_1cd6f580ade466b823ef84d96b76b25d = L.marker(
+                [37.7857823532025, -122.424706013093],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_7c1291e4b9896f0f98c2d49170095331 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_9922147b2c605093ba6577522442a32c = $(`&lt;div id="html_9922147b2c605093ba6577522442a32c" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_7c1291e4b9896f0f98c2d49170095331.setContent(html_9922147b2c605093ba6577522442a32c);
+            
+        
+
+        marker_1cd6f580ade466b823ef84d96b76b25d.bindPopup(popup_7c1291e4b9896f0f98c2d49170095331)
+        ;
+
+        
+    
+    
+            var marker_b0401ff65acebdbe295135138d0be612 = L.marker(
+                [37.7111618712449, -122.386452097316],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_0d4a1bb59c0316d82865915044c4466b = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_abc8bb7fe75f57a9eaaa4a3edb3029d3 = $(`&lt;div id="html_abc8bb7fe75f57a9eaaa4a3edb3029d3" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_0d4a1bb59c0316d82865915044c4466b.setContent(html_abc8bb7fe75f57a9eaaa4a3edb3029d3);
+            
+        
+
+        marker_b0401ff65acebdbe295135138d0be612.bindPopup(popup_0d4a1bb59c0316d82865915044c4466b)
+        ;
+
+        
+    
+    
+            var marker_dec23f24d834a02d43a15a210d17884b = L.marker(
+                [37.7536178531447, -122.395513264888],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_bd11ebed7142157d326d50cc33fbbd05 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_5134722e29cec47aff21c893e14583a7 = $(`&lt;div id="html_5134722e29cec47aff21c893e14583a7" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_bd11ebed7142157d326d50cc33fbbd05.setContent(html_5134722e29cec47aff21c893e14583a7);
+            
+        
+
+        marker_dec23f24d834a02d43a15a210d17884b.bindPopup(popup_bd11ebed7142157d326d50cc33fbbd05)
+        ;
+
+        
+    
+    
+            var marker_dbecf7d690b013074fe485d1aa36b238 = L.marker(
+                [37.730658826685, -122.403402998592],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_10f60dfe71928c1ce991fc021282393c = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_5cdc01929be780188aa058282f7a100d = $(`&lt;div id="html_5cdc01929be780188aa058282f7a100d" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_10f60dfe71928c1ce991fc021282393c.setContent(html_5cdc01929be780188aa058282f7a100d);
+            
+        
+
+        marker_dbecf7d690b013074fe485d1aa36b238.bindPopup(popup_10f60dfe71928c1ce991fc021282393c)
+        ;
+
+        
+    
+    
+            var marker_629280256a8989fac8dbbe386115299c = L.marker(
+                [37.803662940810106, -122.425186870939],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_89d2ecf4eb59628e55c7420c184831e6 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_bd1d3b0c0e0d18967a742b37fe2d0e5a = $(`&lt;div id="html_bd1d3b0c0e0d18967a742b37fe2d0e5a" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_89d2ecf4eb59628e55c7420c184831e6.setContent(html_bd1d3b0c0e0d18967a742b37fe2d0e5a);
+            
+        
+
+        marker_629280256a8989fac8dbbe386115299c.bindPopup(popup_89d2ecf4eb59628e55c7420c184831e6)
+        ;
+
+        
+    
+    
+            var marker_12f351327515e75cfe5bb3d323ceebfd = L.marker(
+                [37.7281117689395, -122.372712355944],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_4914d31f19b927577aa177aff96a0de9 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_e0d10f31cbde043a1ce9351bb3fd7fe3 = $(`&lt;div id="html_e0d10f31cbde043a1ce9351bb3fd7fe3" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_4914d31f19b927577aa177aff96a0de9.setContent(html_e0d10f31cbde043a1ce9351bb3fd7fe3);
+            
+        
+
+        marker_12f351327515e75cfe5bb3d323ceebfd.bindPopup(popup_4914d31f19b927577aa177aff96a0de9)
+        ;
+
+        
+    
+    
+            var marker_596d7181859e423dca9809519a456540 = L.marker(
+                [37.805052022888106, -122.432951589917],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_abfc76db62ad2126689df98e35466553 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_ebc3e9140eaaa898e209225222fee592 = $(`&lt;div id="html_ebc3e9140eaaa898e209225222fee592" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_abfc76db62ad2126689df98e35466553.setContent(html_ebc3e9140eaaa898e209225222fee592);
+            
+        
+
+        marker_596d7181859e423dca9809519a456540.bindPopup(popup_abfc76db62ad2126689df98e35466553)
+        ;
+
+        
+    
+    
+            var marker_7250157175bb5621f361c32aa5d9e2e2 = L.marker(
+                [37.7172230540399, -122.391149944463],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_24ad32ae9748a60fe9144a91cb25cb99 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_141ad430c4cf4bf9cbaf9fa0d690fad9 = $(`&lt;div id="html_141ad430c4cf4bf9cbaf9fa0d690fad9" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_24ad32ae9748a60fe9144a91cb25cb99.setContent(html_141ad430c4cf4bf9cbaf9fa0d690fad9);
+            
+        
+
+        marker_7250157175bb5621f361c32aa5d9e2e2.bindPopup(popup_24ad32ae9748a60fe9144a91cb25cb99)
+        ;
+
+        
+    
+    
+            var marker_ef3e0ef79155d1c99fd7099466256092 = L.marker(
+                [37.72265851292121, -122.412469643631],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_dfc4205c21b85c56c2f967184735154f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_b73ae34665f0e8d459aed5584a08d50a = $(`&lt;div id="html_b73ae34665f0e8d459aed5584a08d50a" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_dfc4205c21b85c56c2f967184735154f.setContent(html_b73ae34665f0e8d459aed5584a08d50a);
+            
+        
+
+        marker_ef3e0ef79155d1c99fd7099466256092.bindPopup(popup_dfc4205c21b85c56c2f967184735154f)
+        ;
+
+        
+    
+    
+            var marker_482ecbbf0f7614711b380ab1c5ea347e = L.marker(
+                [37.728381194358704, -122.372202831457],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_bedce4bc6235f16fb54504b643666ef2 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_b117e65d1b58a70bb55edf63d64b4504 = $(`&lt;div id="html_b117e65d1b58a70bb55edf63d64b4504" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_bedce4bc6235f16fb54504b643666ef2.setContent(html_b117e65d1b58a70bb55edf63d64b4504);
+            
+        
+
+        marker_482ecbbf0f7614711b380ab1c5ea347e.bindPopup(popup_bedce4bc6235f16fb54504b643666ef2)
+        ;
+
+        
+    
+    
+            var marker_fa4c4bd0cd40974eec9673a21c54bf95 = L.marker(
+                [37.7212137432262, -122.395178860156],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_cd7159747895d8c92265e69e75aa5ae3 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_84400accfc5116717e55225b2c3b645b = $(`&lt;div id="html_84400accfc5116717e55225b2c3b645b" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_cd7159747895d8c92265e69e75aa5ae3.setContent(html_84400accfc5116717e55225b2c3b645b);
+            
+        
+
+        marker_fa4c4bd0cd40974eec9673a21c54bf95.bindPopup(popup_cd7159747895d8c92265e69e75aa5ae3)
+        ;
+
+        
+    
+    
+            var marker_cf49d3649d3e378d0dfda5b971c5e993 = L.marker(
+                [37.781691873286, -122.423127788491],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_276f3b7559e268f4753650edbe905d4b = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_10323065fd158b36dcf80d2c424cf478 = $(`&lt;div id="html_10323065fd158b36dcf80d2c424cf478" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_276f3b7559e268f4753650edbe905d4b.setContent(html_10323065fd158b36dcf80d2c424cf478);
+            
+        
+
+        marker_cf49d3649d3e378d0dfda5b971c5e993.bindPopup(popup_276f3b7559e268f4753650edbe905d4b)
+        ;
+
+        
+    
+    
+            var marker_6d43c23b5a34850660219b10a3c9c5a3 = L.marker(
+                [37.7867109731605, -122.428337917055],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_9e67f4207e687faf91c59b1c107ea56b = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_fc0a2773cd6fb890bb26e08d8be3b1d7 = $(`&lt;div id="html_fc0a2773cd6fb890bb26e08d8be3b1d7" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_9e67f4207e687faf91c59b1c107ea56b.setContent(html_fc0a2773cd6fb890bb26e08d8be3b1d7);
+            
+        
+
+        marker_6d43c23b5a34850660219b10a3c9c5a3.bindPopup(popup_9e67f4207e687faf91c59b1c107ea56b)
+        ;
+
+        
+    
+    
+            var marker_625a3361ad13db446b926c26fc0dde95 = L.marker(
+                [37.7845681170336, -122.431206932079],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_794efa8b0f2fbeb603edd01e039d556e = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_d726941c94b67b3a6998a08f90ec7a69 = $(`&lt;div id="html_d726941c94b67b3a6998a08f90ec7a69" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_794efa8b0f2fbeb603edd01e039d556e.setContent(html_d726941c94b67b3a6998a08f90ec7a69);
+            
+        
+
+        marker_625a3361ad13db446b926c26fc0dde95.bindPopup(popup_794efa8b0f2fbeb603edd01e039d556e)
+        ;
+
+        
+    
+    
+            var marker_fdfc589674b5ac68583b3927f66fb7ce = L.marker(
+                [37.758002166458894, -122.387316279433],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_2c6b7ed0bec1fa3aeaa7d5126228d8e7 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_166afc9534a73d8dc20719ff2b0f3a61 = $(`&lt;div id="html_166afc9534a73d8dc20719ff2b0f3a61" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_2c6b7ed0bec1fa3aeaa7d5126228d8e7.setContent(html_166afc9534a73d8dc20719ff2b0f3a61);
+            
+        
+
+        marker_fdfc589674b5ac68583b3927f66fb7ce.bindPopup(popup_2c6b7ed0bec1fa3aeaa7d5126228d8e7)
+        ;
+
+        
+    
+    
+            var marker_88fe9c5118a6d484e2da3370201b1326 = L.marker(
+                [37.77045542956721, -122.428836305503],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_7b3472c7b82ab0f79cb844456d0780c5 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_8150d69be28f26dab88aed436d5a581a = $(`&lt;div id="html_8150d69be28f26dab88aed436d5a581a" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_7b3472c7b82ab0f79cb844456d0780c5.setContent(html_8150d69be28f26dab88aed436d5a581a);
+            
+        
+
+        marker_88fe9c5118a6d484e2da3370201b1326.bindPopup(popup_7b3472c7b82ab0f79cb844456d0780c5)
+        ;
+
+        
+    
+    
+            var marker_7bd3f7ae57ed8fa56f6853bd2aba3560 = L.marker(
+                [37.782569556333605, -122.430798473748],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_99307b2719b4085c2e82efad51973238 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_de13ce1bf8303464de14e1ffcd89ba62 = $(`&lt;div id="html_de13ce1bf8303464de14e1ffcd89ba62" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_99307b2719b4085c2e82efad51973238.setContent(html_de13ce1bf8303464de14e1ffcd89ba62);
+            
+        
+
+        marker_7bd3f7ae57ed8fa56f6853bd2aba3560.bindPopup(popup_99307b2719b4085c2e82efad51973238)
+        ;
+
+        
+    
+    
+            var marker_0f58a2ae682c2aaaaf915e4f1aee3699 = L.marker(
+                [37.799049760721296, -122.423907410647],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_febeee35a0012ed9f62b17db0e4cab5f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_7c4427a6e45113eb96dbb69c1a162384 = $(`&lt;div id="html_7c4427a6e45113eb96dbb69c1a162384" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_febeee35a0012ed9f62b17db0e4cab5f.setContent(html_7c4427a6e45113eb96dbb69c1a162384);
+            
+        
+
+        marker_0f58a2ae682c2aaaaf915e4f1aee3699.bindPopup(popup_febeee35a0012ed9f62b17db0e4cab5f)
+        ;
+
+        
+    
+    
+            var marker_eb08be5358201405c6855e0ae8057b7f = L.marker(
+                [37.753598788032704, -122.397089183868],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_299e9b826696067816e0821ff2956054 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_102464e91d31efd9dfb9f6facd896455 = $(`&lt;div id="html_102464e91d31efd9dfb9f6facd896455" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_299e9b826696067816e0821ff2956054.setContent(html_102464e91d31efd9dfb9f6facd896455);
+            
+        
+
+        marker_eb08be5358201405c6855e0ae8057b7f.bindPopup(popup_299e9b826696067816e0821ff2956054)
+        ;
+
+        
+    
+    
+            var marker_db378e4bfe33d05bc15fcdd9c49020fe = L.marker(
+                [37.73401521807229, -122.390971734551],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_9ef078c0a7ffac56bb433c3121208f10 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_8568f93442d85a1cba9689bfa0ea2941 = $(`&lt;div id="html_8568f93442d85a1cba9689bfa0ea2941" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_9ef078c0a7ffac56bb433c3121208f10.setContent(html_8568f93442d85a1cba9689bfa0ea2941);
+            
+        
+
+        marker_db378e4bfe33d05bc15fcdd9c49020fe.bindPopup(popup_9ef078c0a7ffac56bb433c3121208f10)
+        ;
+
+        
+    
+    
+            var marker_e2b1e8e77be88b2f1542f0fa757990c8 = L.marker(
+                [37.7798208705936, -122.43376037857],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_f56c3f1f7720e707287f23375ee026d6 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_ce039620a98e1ef8945e313d082110cb = $(`&lt;div id="html_ce039620a98e1ef8945e313d082110cb" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_f56c3f1f7720e707287f23375ee026d6.setContent(html_ce039620a98e1ef8945e313d082110cb);
+            
+        
+
+        marker_e2b1e8e77be88b2f1542f0fa757990c8.bindPopup(popup_f56c3f1f7720e707287f23375ee026d6)
+        ;
+
+        
+    
+    
+            var marker_a702d3c2f5d235175a2ca435db938deb = L.marker(
+                [37.7552453099076, -122.39565974671],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_3ecd7fe3287b2fcbab8c832a0e7fdd86 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_070f28ebfbe3b8e9e6a72b0f939f2f11 = $(`&lt;div id="html_070f28ebfbe3b8e9e6a72b0f939f2f11" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_3ecd7fe3287b2fcbab8c832a0e7fdd86.setContent(html_070f28ebfbe3b8e9e6a72b0f939f2f11);
+            
+        
+
+        marker_a702d3c2f5d235175a2ca435db938deb.bindPopup(popup_3ecd7fe3287b2fcbab8c832a0e7fdd86)
+        ;
+
+        
+    
+    
+            var marker_9a0c03dabf72b7e520b34a7a81bd8ade = L.marker(
+                [37.7839672336818, -122.429149563529],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_976591b275662d0d9ed333aab288076f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_f3d6e29bb3b651094512c5b4c6fd036f = $(`&lt;div id="html_f3d6e29bb3b651094512c5b4c6fd036f" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_976591b275662d0d9ed333aab288076f.setContent(html_f3d6e29bb3b651094512c5b4c6fd036f);
+            
+        
+
+        marker_9a0c03dabf72b7e520b34a7a81bd8ade.bindPopup(popup_976591b275662d0d9ed333aab288076f)
+        ;
+
+        
+    
+    
+            var marker_e20eb05a6d8cfc8bf4761c00b64291a4 = L.marker(
+                [37.79149430519061, -122.420874632415],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_ea3524425890b747f4f5c15e4e7289fe = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_5cebd753e657a023989beecbbfc0e5dd = $(`&lt;div id="html_5cebd753e657a023989beecbbfc0e5dd" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_ea3524425890b747f4f5c15e4e7289fe.setContent(html_5cebd753e657a023989beecbbfc0e5dd);
+            
+        
+
+        marker_e20eb05a6d8cfc8bf4761c00b64291a4.bindPopup(popup_ea3524425890b747f4f5c15e4e7289fe)
+        ;
+
+        
+    
+    
+            var marker_6d45bbcc78190c1bd5ed6c532096c184 = L.marker(
+                [37.7889430432056, -122.426267960819],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_baffb9051acb2028a58a5a323016a841 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_20957e4fa118ed87161dc92ab951c11b = $(`&lt;div id="html_20957e4fa118ed87161dc92ab951c11b" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_baffb9051acb2028a58a5a323016a841.setContent(html_20957e4fa118ed87161dc92ab951c11b);
+            
+        
+
+        marker_6d45bbcc78190c1bd5ed6c532096c184.bindPopup(popup_baffb9051acb2028a58a5a323016a841)
+        ;
+
+        
+    
+    
+            var marker_3cc41ae481343843b4baaa12ece5d7ee = L.marker(
+                [37.77096490662571, -122.431905238119],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_ecd92fdb26f836023160b16c82c2b695 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_2fbb170bf8ff10ddb096626363154d5b = $(`&lt;div id="html_2fbb170bf8ff10ddb096626363154d5b" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_ecd92fdb26f836023160b16c82c2b695.setContent(html_2fbb170bf8ff10ddb096626363154d5b);
+            
+        
+
+        marker_3cc41ae481343843b4baaa12ece5d7ee.bindPopup(popup_ecd92fdb26f836023160b16c82c2b695)
+        ;
+
+        
+    
+    
+            var marker_0bfe74131f09d41de30884c4b381e9e4 = L.marker(
+                [37.7843533426568, -122.432914603494],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_5b490e2fc1aefc825afca83432f09350 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_fc508987ed2b3890b209be5ffbea63cb = $(`&lt;div id="html_fc508987ed2b3890b209be5ffbea63cb" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_5b490e2fc1aefc825afca83432f09350.setContent(html_fc508987ed2b3890b209be5ffbea63cb);
+            
+        
+
+        marker_0bfe74131f09d41de30884c4b381e9e4.bindPopup(popup_5b490e2fc1aefc825afca83432f09350)
+        ;
+
+        
+    
+    
+            var marker_73c451fde26da4c41fa2226845999d30 = L.marker(
+                [37.783258377094896, -122.418382008607],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_f83fcfa2b1937b8ff5cd6e214af43c2b = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_535eb924b31021b24c3a64e07ee87220 = $(`&lt;div id="html_535eb924b31021b24c3a64e07ee87220" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_f83fcfa2b1937b8ff5cd6e214af43c2b.setContent(html_535eb924b31021b24c3a64e07ee87220);
+            
+        
+
+        marker_73c451fde26da4c41fa2226845999d30.bindPopup(popup_f83fcfa2b1937b8ff5cd6e214af43c2b)
+        ;
+
+        
+    
+    
+            var marker_e1ee4c1aab5c39a341c76b1c7aed0d2a = L.marker(
+                [37.7310998921861, -122.389286347131],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_6dc4d1bd35a5e83664ec01fdb1c6fcdf = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_772262d5b02f2d1eec98dce17bd93829 = $(`&lt;div id="html_772262d5b02f2d1eec98dce17bd93829" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_6dc4d1bd35a5e83664ec01fdb1c6fcdf.setContent(html_772262d5b02f2d1eec98dce17bd93829);
+            
+        
+
+        marker_e1ee4c1aab5c39a341c76b1c7aed0d2a.bindPopup(popup_6dc4d1bd35a5e83664ec01fdb1c6fcdf)
+        ;
+
+        
+    
+    
+            var marker_887b917c8feee4e7ed9a7da4d0bf0cb2 = L.marker(
+                [37.7195130001474, -122.38724435334],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_e77104230d9d9bc15dcd6e79178b26fc = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_5ac149867e970aa830e53aee7cdfd710 = $(`&lt;div id="html_5ac149867e970aa830e53aee7cdfd710" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_e77104230d9d9bc15dcd6e79178b26fc.setContent(html_5ac149867e970aa830e53aee7cdfd710);
+            
+        
+
+        marker_887b917c8feee4e7ed9a7da4d0bf0cb2.bindPopup(popup_e77104230d9d9bc15dcd6e79178b26fc)
+        ;
+
+        
+    
+    
+            var marker_85feaa8f708443c5dcbbdc170388f140 = L.marker(
+                [37.7868672753075, -122.423309337399],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_10b311f5d4759e8550bebd97bcd1ad35 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c6274c56cdbdd122925238bd4d6d6dbe = $(`&lt;div id="html_c6274c56cdbdd122925238bd4d6d6dbe" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_10b311f5d4759e8550bebd97bcd1ad35.setContent(html_c6274c56cdbdd122925238bd4d6d6dbe);
+            
+        
+
+        marker_85feaa8f708443c5dcbbdc170388f140.bindPopup(popup_10b311f5d4759e8550bebd97bcd1ad35)
+        ;
+
+        
+    
+    
+            var marker_2c635fc1a624180a092c731e028e4042 = L.marker(
+                [37.7884306841336, -122.418562843426],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_7094776b476fb6dadbe80bf923955192 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_6589f378826ff59aff74a94a54f2b181 = $(`&lt;div id="html_6589f378826ff59aff74a94a54f2b181" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_7094776b476fb6dadbe80bf923955192.setContent(html_6589f378826ff59aff74a94a54f2b181);
+            
+        
+
+        marker_2c635fc1a624180a092c731e028e4042.bindPopup(popup_7094776b476fb6dadbe80bf923955192)
+        ;
+
+        
+    
+    
+            var marker_16bb9b58efc7f7ef00f49674c779fc16 = L.marker(
+                [37.7190331787318, -122.39800417734],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_0a2c2f70ad3543a56511b87d09609a31 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_59a9f37d3b98f263e984ffacbf827e00 = $(`&lt;div id="html_59a9f37d3b98f263e984ffacbf827e00" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_0a2c2f70ad3543a56511b87d09609a31.setContent(html_59a9f37d3b98f263e984ffacbf827e00);
+            
+        
+
+        marker_16bb9b58efc7f7ef00f49674c779fc16.bindPopup(popup_0a2c2f70ad3543a56511b87d09609a31)
+        ;
+
+        
+    
+    
+            var marker_e5df214a96435e13d975a578ca720680 = L.marker(
+                [37.797555304959104, -122.435654173631],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_f1154eae6d6b6c559ef8f91db9fa12bc = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_ba0dba8b59e801a337c0de3302299288 = $(`&lt;div id="html_ba0dba8b59e801a337c0de3302299288" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_f1154eae6d6b6c559ef8f91db9fa12bc.setContent(html_ba0dba8b59e801a337c0de3302299288);
+            
+        
+
+        marker_e5df214a96435e13d975a578ca720680.bindPopup(popup_f1154eae6d6b6c559ef8f91db9fa12bc)
+        ;
+
+        
+    
+    
+            var marker_705a137f29710a3276326302b6fddb03 = L.marker(
+                [37.777173764521606, -122.4263385052],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_d1b2bb9c21161b0d8d03a776266273a0 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_68f64f562df26ab9c22f4419989e3ff0 = $(`&lt;div id="html_68f64f562df26ab9c22f4419989e3ff0" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_d1b2bb9c21161b0d8d03a776266273a0.setContent(html_68f64f562df26ab9c22f4419989e3ff0);
+            
+        
+
+        marker_705a137f29710a3276326302b6fddb03.bindPopup(popup_d1b2bb9c21161b0d8d03a776266273a0)
+        ;
+
+        
+    
+    
+            var marker_b20dcb718de811a93982431593156066 = L.marker(
+                [37.733618233775, -122.376974546817],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_e4ba3d5dd27f6750f7f0a6eb001923cf = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_80a77e6c00ba0e608d6959a3bc07a50f = $(`&lt;div id="html_80a77e6c00ba0e608d6959a3bc07a50f" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_e4ba3d5dd27f6750f7f0a6eb001923cf.setContent(html_80a77e6c00ba0e608d6959a3bc07a50f);
+            
+        
+
+        marker_b20dcb718de811a93982431593156066.bindPopup(popup_e4ba3d5dd27f6750f7f0a6eb001923cf)
+        ;
+
+        
+    
+    
+            var marker_f5872879f6952e95fe805a0cce00087d = L.marker(
+                [37.7816903586506, -122.429828871559],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_8254f1e657a6816d8f231fab79ffb58b = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_358f61e0dd6aeead99ad15260059749b = $(`&lt;div id="html_358f61e0dd6aeead99ad15260059749b" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_8254f1e657a6816d8f231fab79ffb58b.setContent(html_358f61e0dd6aeead99ad15260059749b);
+            
+        
+
+        marker_f5872879f6952e95fe805a0cce00087d.bindPopup(popup_8254f1e657a6816d8f231fab79ffb58b)
+        ;
+
+        
+    
+    
+            var marker_4272125aedf33bc4162fbf5cf7650477 = L.marker(
+                [37.7835950574018, -122.430240212023],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_47377abd173f0462fa87b21e25fece8c = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_53e03af1801f466f4069022b97b7d987 = $(`&lt;div id="html_53e03af1801f466f4069022b97b7d987" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_47377abd173f0462fa87b21e25fece8c.setContent(html_53e03af1801f466f4069022b97b7d987);
+            
+        
+
+        marker_4272125aedf33bc4162fbf5cf7650477.bindPopup(popup_47377abd173f0462fa87b21e25fece8c)
+        ;
+
+        
+    
+    
+            var marker_71f233c9e0c2c36eef77279aa8e732b7 = L.marker(
+                [37.78309982445921, -122.419183096362],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_2204dff01e136d55fbd8d3ae2e5e32e2 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_423829d1f24ab09162c654f538f6e128 = $(`&lt;div id="html_423829d1f24ab09162c654f538f6e128" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_2204dff01e136d55fbd8d3ae2e5e32e2.setContent(html_423829d1f24ab09162c654f538f6e128);
+            
+        
+
+        marker_71f233c9e0c2c36eef77279aa8e732b7.bindPopup(popup_2204dff01e136d55fbd8d3ae2e5e32e2)
+        ;
+
+        
+    
+    
+            var marker_c33f052ea63cb9890de1b18cea2baa4a = L.marker(
+                [37.7820855001414, -122.429018666717],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_8832f9e1604ae71d11c1b637909325e5 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c123b971b852ea728f4ebfab9f87b7e2 = $(`&lt;div id="html_c123b971b852ea728f4ebfab9f87b7e2" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_8832f9e1604ae71d11c1b637909325e5.setContent(html_c123b971b852ea728f4ebfab9f87b7e2);
+            
+        
+
+        marker_c33f052ea63cb9890de1b18cea2baa4a.bindPopup(popup_8832f9e1604ae71d11c1b637909325e5)
+        ;
+
+        
+    
+    
+            var marker_5938c5ea63a9834446d58fe848574bdf = L.marker(
+                [37.73530492784071, -122.388358368929],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_0342fcfc3c659e75bd94a89e1ceae1ae = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_0996cd7789287d8c8b42e24434981a28 = $(`&lt;div id="html_0996cd7789287d8c8b42e24434981a28" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_0342fcfc3c659e75bd94a89e1ceae1ae.setContent(html_0996cd7789287d8c8b42e24434981a28);
+            
+        
+
+        marker_5938c5ea63a9834446d58fe848574bdf.bindPopup(popup_0342fcfc3c659e75bd94a89e1ceae1ae)
+        ;
+
+        
+    
+    
+            var marker_2ce47f306b2a9ef773befdc87cf33021 = L.marker(
+                [37.7857828233879, -122.428151140162],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_63459fe8b02c07f861c1633429657c8f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_84ca6e95c12ee5f89858464d7df21bcb = $(`&lt;div id="html_84ca6e95c12ee5f89858464d7df21bcb" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_63459fe8b02c07f861c1633429657c8f.setContent(html_84ca6e95c12ee5f89858464d7df21bcb);
+            
+        
+
+        marker_2ce47f306b2a9ef773befdc87cf33021.bindPopup(popup_63459fe8b02c07f861c1633429657c8f)
+        ;
+
+        
+    
+    
+            var marker_ab32e017e4e8f5abf561447455e58335 = L.marker(
+                [37.7501180223264, -122.39043366511],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_967c52e18db66fdcd045fa8199ed514f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_ecdcda17742b230fd25bf1493b04045c = $(`&lt;div id="html_ecdcda17742b230fd25bf1493b04045c" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_967c52e18db66fdcd045fa8199ed514f.setContent(html_ecdcda17742b230fd25bf1493b04045c);
+            
+        
+
+        marker_ab32e017e4e8f5abf561447455e58335.bindPopup(popup_967c52e18db66fdcd045fa8199ed514f)
+        ;
+
+        
+    
+    
+            var marker_6a5c2659ccb9f4435bd402c5ee6a5a35 = L.marker(
+                [37.7312941487525, -122.378226008527],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_bed336301471cb2bbe7c29ffed1504be = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_6853fd36820f40e2ebaa566f37a05c8f = $(`&lt;div id="html_6853fd36820f40e2ebaa566f37a05c8f" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_bed336301471cb2bbe7c29ffed1504be.setContent(html_6853fd36820f40e2ebaa566f37a05c8f);
+            
+        
+
+        marker_6a5c2659ccb9f4435bd402c5ee6a5a35.bindPopup(popup_bed336301471cb2bbe7c29ffed1504be)
+        ;
+
+        
+    
+    
+            var marker_beb3c54c4cd92c5564da99f11fd72fff = L.marker(
+                [37.7332252032804, -122.391245623019],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_d80db0ab9cbad5f613c6ba863afc8324 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_1278325263590957da7d431f20d94adc = $(`&lt;div id="html_1278325263590957da7d431f20d94adc" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_d80db0ab9cbad5f613c6ba863afc8324.setContent(html_1278325263590957da7d431f20d94adc);
+            
+        
+
+        marker_beb3c54c4cd92c5564da99f11fd72fff.bindPopup(popup_d80db0ab9cbad5f613c6ba863afc8324)
+        ;
+
+        
+    
+    
+            var marker_d9bd07cf8f2922f08964f8443870e81c = L.marker(
+                [37.735217228007706, -122.390689582557],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_06770534cd4d4d6eac2c5844706ff826 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_a54cff6736b4577f7e47fc0f881a7a46 = $(`&lt;div id="html_a54cff6736b4577f7e47fc0f881a7a46" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_06770534cd4d4d6eac2c5844706ff826.setContent(html_a54cff6736b4577f7e47fc0f881a7a46);
+            
+        
+
+        marker_d9bd07cf8f2922f08964f8443870e81c.bindPopup(popup_06770534cd4d4d6eac2c5844706ff826)
+        ;
+
+        
+    
+    
+            var marker_24d00917a437c2b89d9219c34306f27a = L.marker(
+                [37.7800304351156, -122.432116233695],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_0386f41e9219e9f3eb4aa83adf741809 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_e5eb2fd78afc401a7276ee828cdd8273 = $(`&lt;div id="html_e5eb2fd78afc401a7276ee828cdd8273" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_0386f41e9219e9f3eb4aa83adf741809.setContent(html_e5eb2fd78afc401a7276ee828cdd8273);
+            
+        
+
+        marker_24d00917a437c2b89d9219c34306f27a.bindPopup(popup_0386f41e9219e9f3eb4aa83adf741809)
+        ;
+
+        
+    
+    
+            var marker_9aacd93e38104d9a349cb553d69a0ac6 = L.marker(
+                [37.773295406746, -122.428178458093],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_9bd5187d0a21307fce5016fc26835901 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_fc1b3800666bb345482bc0c9f2271298 = $(`&lt;div id="html_fc1b3800666bb345482bc0c9f2271298" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_9bd5187d0a21307fce5016fc26835901.setContent(html_fc1b3800666bb345482bc0c9f2271298);
+            
+        
+
+        marker_9aacd93e38104d9a349cb553d69a0ac6.bindPopup(popup_9bd5187d0a21307fce5016fc26835901)
+        ;
+
+        
+    
+    
+            var marker_b950dde0343922be2fe87e866d5f3b09 = L.marker(
+                [37.7811175256377, -122.427206305932],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_b3b2325576d124cf7199080187a35eaa = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_de103a158aff23edc7eabb111b91d5e4 = $(`&lt;div id="html_de103a158aff23edc7eabb111b91d5e4" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_b3b2325576d124cf7199080187a35eaa.setContent(html_de103a158aff23edc7eabb111b91d5e4);
+            
+        
+
+        marker_b950dde0343922be2fe87e866d5f3b09.bindPopup(popup_b3b2325576d124cf7199080187a35eaa)
+        ;
+
+        
+    
+    
+            var marker_ae97b42beb2ccd1343031d8a530bd409 = L.marker(
+                [37.7318463920608, -122.396788763777],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_084aef9d24d0bf07a7f4d8b7e8d96f49 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c406cd8272e8fbb7d27e64a9b87457c2 = $(`&lt;div id="html_c406cd8272e8fbb7d27e64a9b87457c2" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_084aef9d24d0bf07a7f4d8b7e8d96f49.setContent(html_c406cd8272e8fbb7d27e64a9b87457c2);
+            
+        
+
+        marker_ae97b42beb2ccd1343031d8a530bd409.bindPopup(popup_084aef9d24d0bf07a7f4d8b7e8d96f49)
+        ;
+
+        
+    
+    
+            var marker_fc588eaf8d6b938ac039f959d1123157 = L.marker(
+                [37.7283905623996, -122.381906795287],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_b5cb15007344085e8e8e7e8a61df033f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c296ef9815af65de9b2ca768b64e62fd = $(`&lt;div id="html_c296ef9815af65de9b2ca768b64e62fd" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_b5cb15007344085e8e8e7e8a61df033f.setContent(html_c296ef9815af65de9b2ca768b64e62fd);
+            
+        
+
+        marker_fc588eaf8d6b938ac039f959d1123157.bindPopup(popup_b5cb15007344085e8e8e7e8a61df033f)
+        ;
+
+        
+    
+    
+            var marker_589f6926e6986c22178f6c8910ec42d0 = L.marker(
+                [37.7422600519555, -122.387939452192],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_5ce4976d4a176a6917ae76a7cc477b5c = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_006c1d61a931e7cfc80578cec8d6367e = $(`&lt;div id="html_006c1d61a931e7cfc80578cec8d6367e" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_5ce4976d4a176a6917ae76a7cc477b5c.setContent(html_006c1d61a931e7cfc80578cec8d6367e);
+            
+        
+
+        marker_589f6926e6986c22178f6c8910ec42d0.bindPopup(popup_5ce4976d4a176a6917ae76a7cc477b5c)
+        ;
+
+        
+    
+    
+            var marker_1f823ec946452a841fd771098dfa517c = L.marker(
+                [37.797139554437706, -122.42387180052602],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_1fff8e39ec7d4ad06e43e51e634c6304 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_50e77ff09bb245ebff2af58155a34d90 = $(`&lt;div id="html_50e77ff09bb245ebff2af58155a34d90" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_1fff8e39ec7d4ad06e43e51e634c6304.setContent(html_50e77ff09bb245ebff2af58155a34d90);
+            
+        
+
+        marker_1f823ec946452a841fd771098dfa517c.bindPopup(popup_1fff8e39ec7d4ad06e43e51e634c6304)
+        ;
+
+        
+    
+    
+            var marker_1f06ddfbf8dabde8e5a1919690dfd908 = L.marker(
+                [37.73716994462029, -122.389865610332],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_ad4995c2817fc129a691a3f67663228b = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_be944a14461347c321d37fc4a98a095d = $(`&lt;div id="html_be944a14461347c321d37fc4a98a095d" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_ad4995c2817fc129a691a3f67663228b.setContent(html_be944a14461347c321d37fc4a98a095d);
+            
+        
+
+        marker_1f06ddfbf8dabde8e5a1919690dfd908.bindPopup(popup_ad4995c2817fc129a691a3f67663228b)
+        ;
+
+        
+    
+    
+            var marker_b97251a4b9f70b6de3f383b979d5d012 = L.marker(
+                [37.7819608221838, -122.420641893733],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_f3ea735615207388660821163a7fa83b = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_ce66ca8e4768dbca59755d6fc25c36b7 = $(`&lt;div id="html_ce66ca8e4768dbca59755d6fc25c36b7" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_f3ea735615207388660821163a7fa83b.setContent(html_ce66ca8e4768dbca59755d6fc25c36b7);
+            
+        
+
+        marker_b97251a4b9f70b6de3f383b979d5d012.bindPopup(popup_f3ea735615207388660821163a7fa83b)
+        ;
+
+        
+    
+    
+            var marker_9eb9c3e326ce343b6b1e1f0df4d7fdff = L.marker(
+                [37.78407618638379, -122.418540618555],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_a875936ea5cd8c8f8fe9c724df809f39 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_a9c6cd6c71cce52fae7b4a8d79a17876 = $(`&lt;div id="html_a9c6cd6c71cce52fae7b4a8d79a17876" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_a875936ea5cd8c8f8fe9c724df809f39.setContent(html_a9c6cd6c71cce52fae7b4a8d79a17876);
+            
+        
+
+        marker_9eb9c3e326ce343b6b1e1f0df4d7fdff.bindPopup(popup_a875936ea5cd8c8f8fe9c724df809f39)
+        ;
+
+        
+    
+    
+            var marker_393c920c6809b0bb3f31b40ad20e6d42 = L.marker(
+                [37.7843065301694, -122.422860135926],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_90d34b555d81ddfe066fd747c439b9f1 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_0120a68e057ec82ac40c4b14d30b806d = $(`&lt;div id="html_0120a68e057ec82ac40c4b14d30b806d" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_90d34b555d81ddfe066fd747c439b9f1.setContent(html_0120a68e057ec82ac40c4b14d30b806d);
+            
+        
+
+        marker_393c920c6809b0bb3f31b40ad20e6d42.bindPopup(popup_90d34b555d81ddfe066fd747c439b9f1)
+        ;
+
+        
+    
+    
+            var marker_f1fba8277ff7ac3ddc06dcefe74e24a1 = L.marker(
+                [37.7344910991058, -122.39192940892],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_02cec0db71c64c4ffca101fd4e59e6b9 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c412592402628a71b740ea8dde01f498 = $(`&lt;div id="html_c412592402628a71b740ea8dde01f498" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_02cec0db71c64c4ffca101fd4e59e6b9.setContent(html_c412592402628a71b740ea8dde01f498);
+            
+        
+
+        marker_f1fba8277ff7ac3ddc06dcefe74e24a1.bindPopup(popup_02cec0db71c64c4ffca101fd4e59e6b9)
+        ;
+
+        
+    
+    
+            var marker_3b39c626b4185a3f44d97521791d2a9b = L.marker(
+                [37.78407618638379, -122.418540618555],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_2655d614786a9fd7a5b6f6bf2653866d = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_68ad969b72465038cd1711c5f2ae16dc = $(`&lt;div id="html_68ad969b72465038cd1711c5f2ae16dc" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_2655d614786a9fd7a5b6f6bf2653866d.setContent(html_68ad969b72465038cd1711c5f2ae16dc);
+            
+        
+
+        marker_3b39c626b4185a3f44d97521791d2a9b.bindPopup(popup_2655d614786a9fd7a5b6f6bf2653866d)
+        ;
+
+        
+    
+    
+            var marker_739e589ac16445917d6b32a6f10a186b = L.marker(
+                [37.78309982445921, -122.419183096362],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_882842e164e85b166a7c7cbef50f69d0 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_be93ee3aa574d0b16700ef784b442529 = $(`&lt;div id="html_be93ee3aa574d0b16700ef784b442529" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_882842e164e85b166a7c7cbef50f69d0.setContent(html_be93ee3aa574d0b16700ef784b442529);
+            
+        
+
+        marker_739e589ac16445917d6b32a6f10a186b.bindPopup(popup_882842e164e85b166a7c7cbef50f69d0)
+        ;
+
+        
+    
+    
+            var marker_673370e822a43b38c2b4ef321ab0f19b = L.marker(
+                [37.7239748241609, -122.3949284758],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_6d55f5a32ee85698778d828db8d6bad2 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_b6997a085ab561b71286281398696cd5 = $(`&lt;div id="html_b6997a085ab561b71286281398696cd5" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_6d55f5a32ee85698778d828db8d6bad2.setContent(html_b6997a085ab561b71286281398696cd5);
+            
+        
+
+        marker_673370e822a43b38c2b4ef321ab0f19b.bindPopup(popup_6d55f5a32ee85698778d828db8d6bad2)
+        ;
+
+        
+    
+    
+            var marker_af3b615c0a542b7412f4d654cd398bc3 = L.marker(
+                [37.731077440872895, -122.379974182114],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_ec371a6f7474aae123fa526b39396244 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_9c77e2db28f94eea24710a0ec64715d8 = $(`&lt;div id="html_9c77e2db28f94eea24710a0ec64715d8" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_ec371a6f7474aae123fa526b39396244.setContent(html_9c77e2db28f94eea24710a0ec64715d8);
+            
+        
+
+        marker_af3b615c0a542b7412f4d654cd398bc3.bindPopup(popup_ec371a6f7474aae123fa526b39396244)
+        ;
+
+        
+    
+    
+            var marker_5be49a5cf99f4b8fc82ae0a683fbe0f5 = L.marker(
+                [37.724729955923294, -122.38793080184],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_2fab2b1069ad86f0df4c53395c927796 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_1ec4bc2a7c908c02d80fbcc09d00168e = $(`&lt;div id="html_1ec4bc2a7c908c02d80fbcc09d00168e" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_2fab2b1069ad86f0df4c53395c927796.setContent(html_1ec4bc2a7c908c02d80fbcc09d00168e);
+            
+        
+
+        marker_5be49a5cf99f4b8fc82ae0a683fbe0f5.bindPopup(popup_2fab2b1069ad86f0df4c53395c927796)
+        ;
+
+        
+    
+    
+            var marker_22c1e77c173ff78617fc2472aaf7fc3f = L.marker(
+                [37.7830295716044, -122.431046366089],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_a615171ab5beafc31da7b1a51cb59938 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_2763651ec7377e850822c7f0158c2bd7 = $(`&lt;div id="html_2763651ec7377e850822c7f0158c2bd7" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_a615171ab5beafc31da7b1a51cb59938.setContent(html_2763651ec7377e850822c7f0158c2bd7);
+            
+        
+
+        marker_22c1e77c173ff78617fc2472aaf7fc3f.bindPopup(popup_a615171ab5beafc31da7b1a51cb59938)
+        ;
+
+        
+    
+    
+            var marker_8b3b8c2624d11bafa11f3cc18bd67bdd = L.marker(
+                [37.765377517215, -122.386775025935],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_a353ed5e28a14674c7ab96f1adaa8bed = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_bf5bf8ef09dcd41480da1cd6c5b59112 = $(`&lt;div id="html_bf5bf8ef09dcd41480da1cd6c5b59112" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_a353ed5e28a14674c7ab96f1adaa8bed.setContent(html_bf5bf8ef09dcd41480da1cd6c5b59112);
+            
+        
+
+        marker_8b3b8c2624d11bafa11f3cc18bd67bdd.bindPopup(popup_a353ed5e28a14674c7ab96f1adaa8bed)
+        ;
+
+        
+    
+    
+            var marker_bc31a83950927f951ec109f1a6460278 = L.marker(
+                [37.7299756929957, -122.382110242687],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_b825cb9041b2a5dd37f683897bc1374f = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_3ef2794c3b37f349c1dc343ea8a63f2a = $(`&lt;div id="html_3ef2794c3b37f349c1dc343ea8a63f2a" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_b825cb9041b2a5dd37f683897bc1374f.setContent(html_3ef2794c3b37f349c1dc343ea8a63f2a);
+            
+        
+
+        marker_bc31a83950927f951ec109f1a6460278.bindPopup(popup_b825cb9041b2a5dd37f683897bc1374f)
+        ;
+
+        
+    
+    
+            var marker_dc8394f07550fd5eff44e6231fbb7733 = L.marker(
+                [37.7902088255652, -122.423156806774],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_3c6063fc4e5c98a5e34b7ec812a5d125 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_c43ad661c73e419c4266380046a0724a = $(`&lt;div id="html_c43ad661c73e419c4266380046a0724a" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_3c6063fc4e5c98a5e34b7ec812a5d125.setContent(html_c43ad661c73e419c4266380046a0724a);
+            
+        
+
+        marker_dc8394f07550fd5eff44e6231fbb7733.bindPopup(popup_3c6063fc4e5c98a5e34b7ec812a5d125)
+        ;
+
+        
+    
+    
+            var marker_ffbb963cfdc1dcf7bcd1f10186c97d52 = L.marker(
+                [37.759617041647, -122.403051612836],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_a3e559eb9159d8f162e4207485991e90 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_fed8d56f3410e7fd49202539fe018797 = $(`&lt;div id="html_fed8d56f3410e7fd49202539fe018797" style="width: 100.0%; height: 100.0%;"&gt;Robbery&lt;/div&gt;`)[0];
+                popup_a3e559eb9159d8f162e4207485991e90.setContent(html_fed8d56f3410e7fd49202539fe018797);
+            
+        
+
+        marker_ffbb963cfdc1dcf7bcd1f10186c97d52.bindPopup(popup_a3e559eb9159d8f162e4207485991e90)
+        ;
+
+        
+    
+    
+            var marker_f42b266a45973fbbcea93478ffef3846 = L.marker(
+                [37.7535645746594, -122.395635436168],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_78a26d194b0a48b5057046962a0f5c88 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_da43f778434abbae9dd5969e726c182b = $(`&lt;div id="html_da43f778434abbae9dd5969e726c182b" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_78a26d194b0a48b5057046962a0f5c88.setContent(html_da43f778434abbae9dd5969e726c182b);
+            
+        
+
+        marker_f42b266a45973fbbcea93478ffef3846.bindPopup(popup_78a26d194b0a48b5057046962a0f5c88)
+        ;
+
+        
+    
+    
+            var marker_c2cab524035aefe52822df0af38de199 = L.marker(
+                [37.72940755917529, -122.404407189561],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_d86c22324e3565b050eed4b14e7d560e = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_a2a0bdf95707a810bb5081b2df56beb0 = $(`&lt;div id="html_a2a0bdf95707a810bb5081b2df56beb0" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_d86c22324e3565b050eed4b14e7d560e.setContent(html_a2a0bdf95707a810bb5081b2df56beb0);
+            
+        
+
+        marker_c2cab524035aefe52822df0af38de199.bindPopup(popup_d86c22324e3565b050eed4b14e7d560e)
+        ;
+
+        
+    
+    
+            var marker_5a1a371407190d9b3e733bee176782e6 = L.marker(
+                [37.789401478987706, -122.42037900933902],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_e70b0d699a51d6068288cf6c6d3f0c16 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_2622778305f0e97d9558fc370298a504 = $(`&lt;div id="html_2622778305f0e97d9558fc370298a504" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_e70b0d699a51d6068288cf6c6d3f0c16.setContent(html_2622778305f0e97d9558fc370298a504);
+            
+        
+
+        marker_5a1a371407190d9b3e733bee176782e6.bindPopup(popup_e70b0d699a51d6068288cf6c6d3f0c16)
+        ;
+
+        
+    
+    
+            var marker_7d9ceec43edbd9459285b7d8d0bf7f6b = L.marker(
+                [37.792264753771896, -122.428630560161],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_a3a39e31489fcb90d1b8728c39c26306 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_9b02e547f76d961601dcfc23bc01fc54 = $(`&lt;div id="html_9b02e547f76d961601dcfc23bc01fc54" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_a3a39e31489fcb90d1b8728c39c26306.setContent(html_9b02e547f76d961601dcfc23bc01fc54);
+            
+        
+
+        marker_7d9ceec43edbd9459285b7d8d0bf7f6b.bindPopup(popup_a3a39e31489fcb90d1b8728c39c26306)
+        ;
+
+        
+    
+    
+            var marker_bb0b8dea34390724b36e2b40ed013909 = L.marker(
+                [37.753535124276205, -122.397201937993],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_a8d5fc3db8c1a541e1aa17e0f904e807 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_5458e7f4284f31731137d230f32efd36 = $(`&lt;div id="html_5458e7f4284f31731137d230f32efd36" style="width: 100.0%; height: 100.0%;"&gt;Vandalism&lt;/div&gt;`)[0];
+                popup_a8d5fc3db8c1a541e1aa17e0f904e807.setContent(html_5458e7f4284f31731137d230f32efd36);
+            
+        
+
+        marker_bb0b8dea34390724b36e2b40ed013909.bindPopup(popup_a8d5fc3db8c1a541e1aa17e0f904e807)
+        ;
+
+        
+    
+    
+            var marker_a5cdb5765b565595da1d49d71216d36e = L.marker(
+                [37.7198785524783, -122.390922553406],
+                {
+}
+            ).addTo(marker_cluster_415a11666eed13ae477493f50017a729);
+        
+    
+        var popup_be5f9c04101027d079ae02ef38cdc834 = L.popup({
+  "maxWidth": "100%",
+});
+
+        
+            
+                var html_15635cd9e4403deb404f896746d3cdd4 = $(`&lt;div id="html_15635cd9e4403deb404f896746d3cdd4" style="width: 100.0%; height: 100.0%;"&gt;Assault&lt;/div&gt;`)[0];
+                popup_be5f9c04101027d079ae02ef38cdc834.setContent(html_15635cd9e4403deb404f896746d3cdd4);
+            
+        
+
+        marker_a5cdb5765b565595da1d49d71216d36e.bindPopup(popup_be5f9c04101027d079ae02ef38cdc834)
+        ;
+
+        
+    
+    
+            marker_cluster_415a11666eed13ae477493f50017a729.addTo(map_0a9793a37ee2ae7c6fe18e3635a85dfe);
+        
+&lt;/script&gt;
+&lt;/html&gt;' style="position:absolute;width:100%;height:100%;left:0;top:0;border:none !important;" webkitallowfullscreen=""></iframe></div></div></div></div></div></div></div></div><div style="height: 100%;"><img class="lm-Widget p-Widget jupyter-widgets widget-image" src="blob:http://localhost:8765/425c610c-18d3-474c-8f0e-332dde50a9d4"/></div></div></div></div></div></div></main></div></div></div> <div style="right: 0px; bottom: 0px; position: absolute; padding: 10px;"><b>This website runs on <a href="https://solara.dev">Solara</a></b></div></div> <div class="v-overlay theme--dark" style="z-index: 100002;"><div class="v-overlay__scrim" style="opacity: 0; background-color: rgb(33, 33, 33); border-color: rgb(33, 33, 33);"></div></div> <div class="v-overlay theme--dark" style="z-index: 100001;"><div class="v-overlay__scrim" style="opacity: 0; background-color: rgb(33, 33, 33); border-color: rgb(33, 33, 33);"></div></div> <div class="v-dialog__container" role="dialog"><!-- --></div> <!-- --></div>
+        
+        <div id="pre-rendered-html-present" style="display: none"></div>
+    </div>
+    <script>
+        var theme = {"force_refresh": false, "loader": "solara", "show_banner": true, "title": "Solara \u2600\ufe0f", "variant": "light"}
+        function getThemeVariant() {
+            if (localStorage.getItem(':solara:theme.variant')) {
+                return JSON.parse(localStorage.getItem(':solara:theme.variant'))
+            }
+            return theme.variant;
+        }
+        if (localStorage.getItem(':solara:theme.variant')) {
+            theme.variant = JSON.parse(localStorage.getItem(':solara:theme.variant'))
+        }
+        function prefersDarkScheme() {
+            return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+        }
+        function inDarkMode() {
+            if (getThemeVariant() == 'auto') {
+                return prefersDarkScheme();
+            }
+            else {
+                return getThemeVariant() == 'dark';
+            }
+        }
+        // Init theme
+        let appContainer = document.getElementById('app');
+        const searchParams = new URLSearchParams(window.location.search);
+        if(searchParams.has('modelid')) {
+            // indicates that we are not mounting the application, but a specific
+            // widget (for instance using ipypopout)
+            document.body.classList.add('jupyter-widgets-popout-container');
+        }
+        if (inDarkMode()) {
+            appContainer.classList.remove('theme--light');
+            appContainer.classList.add('theme--dark');
+        } else {
+            appContainer.classList.remove('theme--dark');
+            appContainer.classList.add('theme--light');
+        }
+    </script>
+    
+    
+
+    <!-- Google Tag Manager (noscript) -->
+    <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KC98NKNL"
+    height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+    <!-- End Google Tag Manager (noscript) -->
+
+    <style id="algolia">
+    .DocSearch-Button {
+        background-color: rgb(255, 238, 197);
+        color: #182026;
+    }
+
+    .theme--dark .DocSearch-Button {
+        background-color: #26273D;
+        color: hsla(0,0%,100%,.7);
+    }
+
+    .DocSearch-Button:hover {
+        background-color: rgba(150,150,200,0.15);
+    }
+
+    .theme--dark .DocSearch-Button:hover {
+        background-color: rgba(255, 255, 255, 0.15);
+    }
+
+    .DocSearch-Button .DocSearch-Search-Icon {
+        color: #26273D;
+    }
+
+    .theme--dark .DocSearch-Button .DocSearch-Search-Icon {
+        color: #ff991f;
+    }
+    </style>
+
+    <script>
+        function solaraAlgoliaInit({appId, apiKey, indexName, debug}) {
+            const otherClick = (event) => event.button === 1 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+            docsearch({
+                container: '#docsearch',
+                appId: "9KW9L7O5EQ",
+                apiKey: "ef7495102afff1e16d1b7cf6ec2ab2d0",
+                indexName: "solara",
+                debug: debug,
+                hitComponent: ({ hit, children }) => {
+                    // react without the React library
+                    return {
+                        type: 'a',
+                        constructor: undefined,
+                        __v: 1,
+                        props: {
+                            href: hit.url,
+                            children,
+                            onClick: (event) => {
+                                if (otherClick(event)) { return }
+                                event.preventDefault()
+                                let url = hit.url;
+                                if (url.startsWith('https://solara.dev')) {
+                                    url = url.substring(18);
+                                }
+                                solara.router.push(url)
+                            }
+                        }
+                    }
+                },
+
+                navigator: {
+                    navigate({ itemUrl }) {
+                        if (itemUrl.startsWith('https://solara.dev')) {
+                            itemUrl = itemUrl.substring(18);
+                        }
+                        solara.router.push(itemUrl);
+                    },
+                },
+            });
+        }
+        if(document.getElementById('docsearch')) {
+            solaraAlgoliaInit({
+                appId: "9KW9L7O5EQ",
+                apiKey: "ef7495102afff1e16d1b7cf6ec2ab2d0",
+                indexName: "solara",
+                debug: false,
+            });
+        }
+    </script>
+    <!-- MailChimp -->
+    <link href="//cdn-images.mailchimp.com/embedcode/classic-061523.css" rel="stylesheet" type="text/css">
+    <script type="text/javascript" src="//s3.amazonaws.com/downloads.mailchimp.com/js/mc-validate.js"></script>
+
+    <script>/*
+path=/static/assets/theme.js
+*/vuetifyThemes = {
+    light: {
+        dark: false,
+        primary: '#ff991f',
+        colors: {
+            primary: '#ff991f',
+        },
+    },
+    dark: {
+        dark: true,
+        primary: '#f77e14',
+        colors: {
+            primary: '#f77e14',
+        },
+    }
+}
+</script>
+    
+        <link href="/_solara/cdn/@widgetti/solara-vuetify-app@10.1.2/dist/fonts.css" rel="stylesheet" fetchpriority="low"></link>
+        
+        <script src="/_solara/cdn/@widgetti/solara-vuetify-app@10.1.2/dist/solara-vuetify-app8.min.js"></script>
+        
+    
+    <script>
+        solara.rootPath = "";
+        solara.jupyterRootPath = "/jupyter";
+        solara.cdn = "/_solara/cdn";
+        solara.forceRefresh = false;
+        // opaque asset hash; compared against the app-status reply on reconnect to decide
+        // soft-remount vs hard-refresh (design §6.1)
+        solara.clientVersion = "cda21bd88b87";
+        // the vue templates expect it to not have a trailing slash
+        solara.cdn = solara.cdn.replace(/\/$/, '');
+        // keep this for backwards compatibility
+        window.solara_cdn = solara.cdn;
+        console.log("solara config", {rootPath: solara.rootPath, jupyterRootPath: solara.jupyterRootPath, cdn: solara.cdn});
+
+        // versioned with the content hash, so the server can mark them immutable
+        const themeCssUrls = {"dark": "/static/assets/theme-dark.css?v=36d169cba407829ff05e8adab9408c50", "light": "/static/assets/theme-light.css?v=36a2d9074a93e07739dcbf63e006ebb7"};
+        async function changeThemeCSS(theme) {
+            let css = await fetch(themeCssUrls[theme]).then(r => r.text());
+            document.getElementById('jupyter-theme-css').innerHTML = css;
+        }
+        changeThemeCSS(inDarkMode() ? 'dark' : 'light');
+    </script>
+
+    <script>/*
+path=/static/assets/custom.js
+*//* not empty */
+</script>
+
+    <script src="/_solara/cdn/requirejs@2.3.6/require.js" crossorigin="anonymous">
+    </script>
+    <script>/*
+path=/static/main-vuetify.js
+*/
+var jupyterWidgetMountPoint = {
+    data() {
+        return {
+            renderFn: undefined,
+            elem: undefined,
+            component: undefined,
+        }
+    },
+    props: ['mount-id'],
+    created() {
+        requestWidget(this.mountId);
+    },
+    mounted() {
+        requestWidget(this.mountId)
+            .then(async widgetView => {
+                const model = widgetView.model;
+                if (['VuetifyView', 'VuetifyTemplateView'].includes(model.get('_view_name'))) {
+                    if (Vue.h && ['VueTemplateModel', 'VuetifyTemplateModel', 'HtmlModel'].includes(model.get('_model_name'))) {
+                        await registerVueComponents(this, widgetView);
+                    }
+                    if (Vue.h) {
+                        const component = widgetView.vueComponent();
+                        this.component = Vue.markRaw ? Vue.markRaw(component) : component;
+                    } else {
+                        this.renderFn = createElement => widgetView.vueRender(createElement);
+                    }
+                } else {
+                    while (this.$el.firstChild) {
+                        this.$el.removeChild(this.$el.firstChild);
+                    }
+
+                    requirejs(['@jupyter-widgets/base'], widgets =>
+                        widgets.JupyterPhosphorWidget.attach(widgetView.pWidget, this.$el)
+                    );
+                }
+            }
+            );
+    },
+    render(createElement) {
+        // in vue3 we have Vue.h, otherwise fall back to createElement (vue2)
+        let h = Vue.h || createElement;
+        if (this.component) {
+            return h(this.component);
+        }
+        if (this.renderFn) {
+            /* workaround for v-menu click */
+            if (!this.elem) {
+                this.elem = this.renderFn(createElement);
+            }
+            return this.elem;
+        }
+        return h('div', this.$slots.default ||
+            [h('v-chip', `[${this.mountId}]`)]);
+    }
+};
+
+function widgetThemes() {
+    return Object.fromEntries(
+        Object.entries(vuetifyThemes || {}).map(([name, theme]) => [name, theme.colors || theme])
+    );
+}
+
+async function registerVueComponents(vueComponent, widgetView) {
+    const app = vueComponent.$.appContext.app;
+    await loadWidgetModule('jupyter-vue', jupyterVue =>
+        jupyterVue.addApp(app, widgetView.model.widget_manager)
+    );
+    if (widgetView.model.get('_view_module') === 'jupyter-vuetify') {
+        await loadWidgetModule('jupyter-vuetify', jupyterVuetify =>
+            jupyterVuetify.addApp(app)
+        );
+    }
+}
+
+function loadWidgetModule(name, callback) {
+    return new Promise(resolve => {
+        if (!requirejs.defined(name) && !requirejs.specified(name)) {
+            resolve();
+            return;
+        }
+        requirejs([name], module => resolve(callback(module)), () => resolve());
+    });
+}
+
+const widgetResolveFns = {};
+const widgetPromises = {};
+
+function provideWidget(mountId, widgetView) {
+    if (widgetResolveFns[mountId]) {
+        widgetResolveFns[mountId](widgetView);
+    } else {
+        widgetPromises[mountId] = Promise.resolve(widgetView);
+    }
+}
+
+function requestWidget(mountId) {
+    if (!widgetPromises[mountId]) {
+        widgetPromises[mountId] = new Promise(resolve => widgetResolveFns[mountId] = resolve);
+    }
+    return widgetPromises[mountId];
+}
+
+function injectDebugMessageInterceptor(kernel) {
+    const _original_handle_message = kernel._handleMessage.bind(kernel)
+    kernel._handleMessage = ((msg) => {
+        if (msg.msg_type === 'error') {
+            app.$data.solaraDebugMessages.push({
+                cell: '_',
+                traceback: msg.content.traceback.map(line => ansiSpan(_.escape(line)))
+            });
+        } else if (msg.msg_type === 'stream' && (msg.content['name'] === 'stdout' || msg.content['name'] === 'stderr')) {
+            app.$data.solaraDebugMessages.push({
+                cell: '_',
+                name: msg.content.name,
+                text: msg.content.text
+            });
+        }
+        return _original_handle_message(msg);
+    })
+}
+
+
+function getCookiesMap(cookiesString) {
+    return cookiesString.split(";")
+        .map(function (cookieString) {
+            return cookieString.trim().split("=");
+        })
+        .reduce(function (acc, curr) {
+            acc[curr[0]] = curr[1];
+            return acc;
+        }, {});
+}
+const COOKIE_KEY_CONTEXT_ID = 'solara-session-id'
+
+
+// from https://gist.github.com/outbreak/316637cde245160c2579898b21837c1c
+function generateUuid() {
+    function getRandomSymbol(symbol) {
+        var array;
+
+        if (symbol === 'y') {
+            array = ['8', '9', 'a', 'b'];
+            return array[Math.floor(Math.random() * array.length)];
+        }
+
+        array = new Uint8Array(1);
+        window.crypto.getRandomValues(array);
+        return (array[0] % 16).toString(16);
+    }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, getRandomSymbol);
+}
+
+async function solaraInit(mountId, appName) {
+    console.log('solara init', mountId, appName);
+    mountId = mountId || 'content';
+    define("vue", [], () => Vue);
+    define("vuetify", [], () => Vuetify);
+    if (typeof vuetifyPlugin !== "undefined") {
+        define("solara-vuetify-plugin", [], () => ({ vuetifyPlugin }));
+    }
+    cookies = getCookiesMap(document.cookie);
+    const searchParams = new URLSearchParams(window.location.search);
+    let kernelId = searchParams.get('kernelid') || generateUuid()
+    let unloading = false;
+    // Not beforeunload: it fires when a navigation starts, also when the page then stays (a download
+    // or mailto: link), which left a page that looks alive on a closed kernel. pagehide fires when
+    // the page really goes away; during a slow reload, the old page keeps working until then.
+    window.addEventListener('pagehide', function (e) {
+        unloading = true;
+        kernel.dispose()
+        // allow to opt-out to make testing easier
+        if (!searchParams.has('solara-no-close-beacon')) {
+            window.navigator.sendBeacon(close_url);
+        }
+    });
+    window.addEventListener('pageshow', function (e) {
+        // Back/forward can show this page from the browser's memory (bfcache), but pagehide
+        // already closed its kernel: load the page again to get a new one.
+        if (e.persisted) {
+            location.reload();
+        }
+    });
+    // The server closes with this code when a reconnect brings a different session id (cookie
+    // lost or changed). Reconnecting cannot fix that, so we stop and show the refresh UI.
+    // Keep in sync with SESSION_LOST_CLOSE_CODE in solara/server/kernel_context.py.
+    const SESSION_LOST_CLOSE_CODE = 4001;
+    let sessionLost = false;
+    function onSessionLost() {
+        // like fallbackToDialog, but without shutdownKernel: the kernel is disposed already
+        app.$data.remounting = false;
+        // a pinned ?kernelid= page can lose its session on the first connect, before solaraMount:
+        // drop the loader so the dialog is reachable (this also mounts a pre-rendered page)
+        app.$data.loading = false;
+        app.$data.needsRefresh = true;
+    }
+    // this listener runs before KernelConnection's onclose, so dispose() stops the reconnect
+    class SessionAwareWebSocket extends window.WebSocket {
+        constructor(...args) {
+            super(...args);
+            this.addEventListener('close', (evt) => {
+                if (evt.code !== SESSION_LOST_CLOSE_CODE || sessionLost) {
+                    return;
+                }
+                console.warn('solara: session lost (session cookie lost or changed), not reconnecting');
+                sessionLost = true;
+                kernel.dispose();
+                onSessionLost();
+            });
+        }
+    }
+    let kernel = await solara.connectKernel(solara.jupyterRootPath, kernelId, { WebSocket: SessionAwareWebSocket })
+    if (!kernel) {
+        return;
+    }
+    const close_url = `${solara.rootPath}/_solara/api/close/${kernelId}?session_id=${kernel.clientId}`;
+    let skipReconnectedCheck = true;
+    // reconnect state machine state (see the block comment above connectionStatusChanged):
+    // every 'connected' event starts a reconnect CYCLE owning this generation; a cycle that is
+    // no longer the latest (or whose socket dropped again) aborts silently. A monotonic counter
+    // cannot deadlock the way an in-flight boolean could (there is nothing to clear).
+    let reconnectGeneration = 0;
+    // true iff a root view was mounted and not torn down since. Every rebuild sets it false
+    // FIRST and true only after a completed mount, so an interrupted rebuild (socket drop
+    // mid-way) leaves viewMounted == false for the next cycle to detect and REPAIR.
+    let viewMounted = false;
+
+    // Purge orphaned comm registrations left on the kernel CONNECTION after a widget manager is
+    // torn down. jupyter-widgets' WidgetModel.close(true) (used by clearStateLocal for a silent
+    // local teardown) deletes the model's reference to its comm but does NOT unregister the
+    // CommHandler from the connection's private _comms map (close(true) skips comm.close()). Those
+    // orphans are inert on the same node, but on a reconnect that lands on a DIFFERENT node still
+    // serving one of those ids, the resync (_loadFromKernel -> createComm(id)) throws
+    // "Comm is already created" mid-map, leaving half the widget tree detached (inputs never sync
+    // to python again). Disposing the CommHandler runs its unregister callback WITHOUT sending a
+    // comm_close over the wire (matching clearStateLocal's silent intent). commIdsBefore is
+    // snapshotted before the new manager registers its fresh comms, so we never purge live ones.
+    function purgeStaleComms(commIdsBefore) {
+        const comms = kernel && kernel._comms;
+        if (!comms || typeof comms.get !== 'function') {
+            // bundle change (private field renamed): skip rather than throw - the collision is
+            // rare (needs a cross-node reconnect) and must not break the common reconnect path.
+            return;
+        }
+        for (const id of commIdsBefore) {
+            const comm = comms.get(id);
+            if (comm && typeof comm.dispose === 'function') {
+                try {
+                    comm.dispose();
+                } catch (e) {
+                    console.warn('solara remount: stale comm dispose failed', e);
+                }
+            }
+        }
+    }
+
+    // debug/test hooks on the solara JS global (§6.4): always-on, unstable-by-contract. Getters
+    // return the CURRENT closure values because the socket is replaced on every reconnect and the
+    // widget manager on every soft-remount, so captured references go stale by design.
+    solara.debug = {
+        kernel: () => kernel,
+        widgetManager: () => widgetManager,
+        ws: () => kernel && kernel._ws,
+        connectionStatus: kernel.connectionStatus,
+        reconnectCount: 0,
+        remountCount: 0,
+        viewMounted: () => viewMounted,
+        lastRestore: null,
+        dropConnection() {
+            // close the raw underlying socket WITHOUT kernel.dispose, so the jupyterlab-services
+            // reconnect machinery fires as on a network blip. kernel._ws is a private field of the
+            // vendored bundle - guard against a bundle change.
+            if (!kernel._ws) {
+                console.warn('solara.debug: kernel._ws not found (bundle change?)');
+                return false;
+            }
+            kernel._ws.close();
+            return true;
+        },
+        async simulateFailover() {
+            // evict the kernel context server-side (dev/test-gated), then drop the socket, so
+            // the reconnect behaves exactly like landing on a fresh instance - with only backend
+            // state surviving. With the memory backend this exercises the real restore path in a
+            // single dev process (§6.5).
+            // The evict goes over the kernel WEBSOCKET (solara.control comm), not HTTP: behind a
+            // round-robin load balancer an HTTP evict lands on an arbitrary instance and 404s on
+            // every non-owner, while the websocket by definition terminates on the instance that
+            // owns the kernel. A refused evict (gate off) still fails loud: dropping the socket
+            // anyway would reconnect to the SAME live context - a silent no-op that looks like a
+            // passing failover to a developer or CI.
+            let status;
+            try {
+                status = await new Promise((resolve, reject) => {
+                    const controlComm = kernel.createComm('solara.control', generateUuid());
+                    controlComm.open({}, {}, []);
+                    controlComm.onMsg = (msg) => {
+                        const data = msg['content']['data'];
+                        if (data.method === 'evict') {
+                            resolve(data.status);
+                        }
+                    };
+                    setTimeout(() => reject(new Error('evict reply timeout')), 2000);
+                    controlComm.send({ method: 'evict' });
+                });
+            } catch (e) {
+                console.warn('solara.debug.simulateFailover: evict over websocket failed', e);
+                return false;
+            }
+            if (status !== 'evicted') {
+                console.warn('solara.debug.simulateFailover: evict refused; kernel not evicted. ' +
+                    'Enable it with SOLARA_STATE_TEST_EVICTION=true (non-production only).');
+                return false;
+            }
+            // the server also closes the socket while tearing the kernel down; drop it here too
+            // so the reconnect machinery fires even if that races
+            this.dropConnection();
+            return true;
+        },
+    };
+
+    // build a fresh widget manager from the same construction args as the initial mount, so the
+    // initial path and the soft-remount path share one construction (§6.2)
+    function makeWidgetManager() {
+        return new solara.WidgetManager(context, rendermime, settings);
+    }
+
+    async function fallbackToDialog() {
+        // the GIVE-UP verdict (recovery disabled, bundle changed, bailout, popout, consistent
+        // probe failure, or a failed rebuild). shutdownKernel lives ONLY here, and this is only
+        // ever called by the latest live cycle (see the state machine comment).
+        app.$data.remounting = false;
+        app.$data.needsRefresh = true;
+        await solara.shutdownKernel(kernel);
+    }
+
+    async function solaraAppStatus(k, timeoutMs) {
+        // inline control-comm probe (mirrors solara-widget-manager appStatus) that returns the FULL
+        // reply object - the bundled widgetManager.appStatus() drops canRecover/clientVersion/lastRestore.
+        const controlComm = k.createComm('solara.control', generateUuid());
+        controlComm.open({}, {}, []);
+        return await new Promise((resolve, reject) => {
+            controlComm.onMsg = (msg) => {
+                const data = msg['content']['data'];
+                if (data.method === 'app-status') {
+                    resolve(data);
+                } else {
+                    reject(new Error('unexpected message on solara.control comm'));
+                }
+            };
+            controlComm.onClose = () => reject(new Error('solara.control comm closed'));
+            setTimeout(() => reject(new Error('app-status timeout')), timeoutMs);
+            controlComm.send({ method: 'app-status' });
+        });
+    }
+
+    async function probeAppStatus(superseded) {
+        // PROBE step of the reconnect cycle. Returns the reply object, a synthetic
+        // {started:false, canRecover:false} after CONSISTENT failure (that is a real verdict),
+        // or null when the cycle got superseded mid-probe (abort silently - a probe riding a
+        // dead transport, or raced by a newer cycle, proves nothing about the app's health).
+        // The give-up verdict tears a session down for good (dialog, and with forceRefresh a
+        // full page reload), so it must never follow a SINGLE late/lost reply: one blip (busy
+        // backend restoring another kernel, network jitter) would otherwise kill a perfectly
+        // recoverable session.
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+                const reply = await solaraAppStatus(kernel, 2000);
+                return superseded() ? null : reply;
+            } catch (e) {
+                console.warn(`solara reconnect: app-status probe attempt ${attempt} failed`, e);
+                if (superseded()) {
+                    return null;
+                }
+                if (attempt < 3) {
+                    // brief backoff, then retry on a fresh comm
+                    await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+                    if (superseded()) {
+                        return null;
+                    }
+                }
+            }
+        }
+        return { started: false, canRecover: false };
+    }
+
+    async function teardownClientWidgets(superseded) {
+        // shared teardown for REMOUNT/REPAIR: silently dispose the widget-manager generation
+        // that is current ON ENTRY (a live one, or the remnants of an interrupted rebuild),
+        // purge its comm registrations, and install a fresh manager + mount point. Returns the
+        // fresh manager, or null when the cycle got superseded mid-teardown: the shared mount
+        // state then already belongs to the newer cycle's own rebuild and must not be touched
+        // (a stale teardown finishing late would otherwise dispose the fresh manager the newer
+        // cycle just installed).
+        const manager = widgetManager;
+        // Snapshot the comm ids registered on the connection BEFORE teardown, so we can purge the
+        // ones orphaned by the silent teardown below (see purgeStaleComms). Taken before the new
+        // manager runs, so it can only ever name comms from the generation we are tearing down.
+        const commIdsBefore = (kernel && kernel._comms && typeof kernel._comms.keys === 'function')
+            ? [...kernel._comms.keys()]
+            : [];
+        // tear down the dead widget manager (disposes models). On a fresh kernel the old comms
+        // are already gone server-side, so prefer the silent local teardown (bundle >= 0.5.0)
+        // which does NOT send a comm_close per widget over the reconnected socket. Fall back to
+        // clear_state() on older bundles (it sends comm_close - harmless, the server filters the
+        // resulting "No such comm" noise). Bundle and pip versions are decoupled in the wild, so
+        // the feature-detect is required.
+        if (typeof manager.clearStateLocal === 'function') {
+            try {
+                await manager.clearStateLocal();  // silent local teardown (bundle >= 0.5.0)
+            } catch (e) {
+                console.warn('solara remount: clearStateLocal failed', e);
+            }
+        } else {
+            try {
+                manager.clear_state();  // old bundles: sends comm_close (server filters the noise)
+            } catch (e) {
+                console.warn('solara remount: clear_state failed', e);
+            }
+        }
+        if (typeof manager.dispose === 'function') {
+            try {
+                manager.dispose();
+            } catch (e) {
+                console.warn('solara remount: dispose failed', e);
+            }
+        }
+        if (superseded()) {
+            return null;
+        }
+        // the silent teardown above (clearStateLocal / close(true)) leaves the disposed
+        // widgets' CommHandlers registered on the connection; purge them now, before the new
+        // manager registers its own, so a later cross-node reconnect resync cannot collide.
+        purgeStaleComms(commIdsBefore);
+        // settled promises would otherwise make the re-mount a no-op (§6.2)
+        delete widgetPromises[mountId];
+        delete widgetResolveFns[mountId];
+        // destroy + recreate the Vue mount-point (bound :key in the loader templates)
+        app.$data.remountKey += 1;
+        // fresh widget manager on the same reconnected kernel
+        widgetManager = makeWidgetManager();
+        return widgetManager;
+    }
+
+    async function rebuildView(superseded, containerId) {
+        // REMOUNT (containerId null): run() the app again - the server restores persisted state
+        // on its fresh kernel context (§6.2).
+        // REPAIR (containerId given): the app is already running server-side but OUR view is
+        // gone (a previous rebuild was interrupted mid-way): re-attach to the existing root
+        // container - fetchAll + mount, the same path a popout uses to attach - so no server
+        // state is lost.
+        if (searchParams.has('modelid')) {
+            // popouts attach to a specific model id that no longer exists on a fresh instance -
+            // there is nothing to rebuild, so fall back to the dialog (§6.2)
+            await fallbackToDialog();
+            return;
+        }
+        app.$data.remounting = true;
+        // the view is going away NOW: if this rebuild never completes (socket drop mid-way,
+        // lost run() reply), the next cycle sees viewMounted == false and REPAIRs (invariant 2)
+        viewMounted = false;
+        try {
+            // work with OUR generation's manager from here on (never re-read the shared
+            // binding after an await: a newer cycle's rebuild may have replaced it)
+            const manager = await teardownClientWidgets(superseded);
+            if (manager === null || superseded()) {
+                return;
+            }
+            let modelId;
+            if (containerId) {
+                await manager.fetchAll();
+                modelId = containerId;
+            } else {
+                // pushState routing makes the boot-time path stale - recompute from the live URL now
+                const path = window.location.pathname.slice(solara.rootPath.length) + window.location.search;
+                modelId = await manager.run(appName, { path, dark: inDarkMode(), themes: widgetThemes() });
+            }
+            if (superseded()) {
+                // the socket dropped again (or a newer cycle took over) during the rebuild -
+                // abort quietly; the next cycle detects viewMounted == false and repairs
+                return;
+            }
+            await solaraMount(manager, mountId, modelId);
+            viewMounted = true;
+            solara.debug.remountCount++;
+        } catch (e) {
+            if (superseded()) {
+                // a superseded rebuild's failure is not a verdict: its comms may simply have
+                // been torn down by the newer cycle's own rebuild
+                console.warn('solara rebuild aborted (superseded)', e);
+                return;
+            }
+            console.error('solara remount failed', e);
+            await fallbackToDialog();
+        } finally {
+            if (!superseded()) {
+                // the latest cycle owns the "Restoring session..." indicator; a superseded
+                // rebuild must not clear what the newer cycle just set
+                app.$data.remounting = false;
+            }
+        }
+    }
+
+    kernel.statusChanged.connect(() => {
+        app.$data.kernelBusy = kernel.status == 'busy';
+    });
+
+    window.addEventListener('solara.router', function (event) {
+        app.$data.urlHasChanged = true;
+        if(kernel.status == 'busy') {
+            app.$data.loadingPage = true;
+        }
+    });
+    kernel.statusChanged.connect(() => {
+        // When navigation is triggered from the front-end, kernel.status becoming busy and
+        // solara.router event happen in a different order than when navigating through Python, so
+        // if the URL has changed when the kernel becomes busy, we set loadingPage to true
+        if (kernel.status == 'busy' && app.$data.urlHasChanged) {
+            app.$data.loadingPage = true;
+        }
+        // the first idle after a loadingPage == true (a router event)
+        // will be used as indicator that the page is loaded
+        if (app.$data.loadingPage && kernel.status == 'idle') {
+            app.$data.loadingPage = false;
+            app.$data.urlHasChanged = false;
+            const event = new Event('solara.pageReady');
+            window.dispatchEvent(event);
+        }
+    });
+
+
+    // =====================================================================================
+    // Reconnect state machine (design §6.1/§6.2)
+    //
+    // State (all per page, in this closure):
+    //   reconnectGeneration   monotonic; every 'connected' event starts a new reconnect CYCLE
+    //                         that owns its generation. superseded() means "a newer cycle
+    //                         exists, or the socket dropped again"; a superseded cycle aborts
+    //                         SILENTLY at its next await boundary - its observations are stale
+    //                         and prove nothing about the app's health.
+    //   viewMounted           true iff a root view was mounted and not torn down since. Every
+    //                         rebuild flips it false first and true only after a completed
+    //                         mount, so an interrupted rebuild is visible to the next cycle.
+    //   app.$data.needsRefresh   terminal: the refresh dialog is up (or forceRefresh already
+    //                         reloaded the page); later cycles do nothing.
+    //
+    // One cycle = one PROBE, then exactly one verdict, taken only while still the latest live
+    // cycle:
+    //   PROBE     app-status on a fresh solara.control comm, up to 3 attempts of 2s with
+    //             backoff (probeAppStatus). Only CONSISTENT failure is a verdict; a single
+    //             late/lost reply is not.
+    //   RESUME    started && viewMounted -> fetchAll() (same-instance hot reconnect).
+    //   REPAIR    started && !viewMounted -> a previous rebuild tore the view down but never
+    //             completed (socket drop mid-rebuild): the app is running server-side, so
+    //             re-attach to its root container (rebuildView with reply.containerId).
+    //   REMOUNT   !started && canRecover && clientVersion matches -> rebuildView(run): the
+    //             server restores persisted state on its fresh kernel (§6.2).
+    //   GIVE UP   otherwise -> fallbackToDialog(): needsRefresh + shutdownKernel. The ONLY
+    //             place that shuts the kernel down or raises the dialog.
+    //
+    // Invariants:
+    //   1. at most one cycle - the latest - takes a verdict and touches the UI state
+    //      (remounting indicator, dialog); there is no in-flight boolean that can wedge -
+    //      ownership is the generation number, and superseded work simply returns.
+    //   2. a rebuild either completes to a mounted view (viewMounted = true) or leaves
+    //      viewMounted == false, which the NEXT cycle detects and repairs; a rebuild hung on a
+    //      lost reply can therefore never block recovery.
+    //   3. the server half (kernel_context.initialize_virtual_kernel) generation-checks a
+    //      reused context against the backend and supersedes it BEFORE wiring the websocket,
+    //      so the probe always observes the post-supersede context.
+    // =====================================================================================
+    kernel.connectionStatusChanged.connect((s) => {
+        if (unloading) {
+            // we don't want to show ui changes when hitting refresh
+            return;
+        }
+        app.$data.connectionStatus = s.connectionStatus;
+        solara.debug.connectionStatus = s.connectionStatus;
+        if (s.connectionStatus == 'connected') {
+            app.$data.wasConnected = true;
+        }
+        if (s.connectionStatus == 'connected' && !skipReconnectedCheck) {
+            solara.debug.reconnectCount++;
+            const generation = ++reconnectGeneration;
+            const superseded = () => generation !== reconnectGeneration || kernel.connectionStatus !== 'connected';
+            (async () => {
+                if (app.$data.needsRefresh) {
+                    // terminal: we already gave up
+                    return;
+                }
+                const reply = await probeAppStatus(superseded);
+                if (reply === null || superseded()) {
+                    return;
+                }
+                solara.debug.lastRestore = reply.lastRestore || null;
+                if (reply.started && viewMounted) {
+                    // RESUME. Settle the indicator first: a previous rebuild may have completed
+                    // its mount just as its socket dropped, leaving the overlay up.
+                    app.$data.remounting = false;
+                    await widgetManager.fetchAll();
+                } else if (reply.started) {
+                    // REPAIR (falls back to a plain REMOUNT when the server predates containerId)
+                    await rebuildView(superseded, reply.containerId || null);
+                } else if (reply.canRecover && reply.clientVersion === solara.clientVersion) {
+                    // REMOUNT
+                    await rebuildView(superseded, null);
+                } else {
+                    // GIVE UP
+                    await fallbackToDialog();
+                }
+            })();
+        }
+    })
+    const context = {
+        sessionContext: {
+            session: {
+                kernel,
+                kernelChanged: {
+                    connect: () => {
+                    }
+                },
+            },
+            statusChanged: {
+                connect: () => {
+                }
+            },
+            kernelChanged: {
+                connect: () => {
+                }
+            },
+            connectionStatusChanged: {
+                connect: (s) => {
+                }
+            },
+        },
+        saveState: {
+            connect: () => {
+            }
+        },
+    };
+
+    const settings = {
+        saveState: false
+    };
+
+    // override the latexTypesetter to use katex, in case there are any libraries that
+    // make use of that.
+    const rendermime = new solara.RenderMimeRegistry({
+        initialFactories: solara.extendedRendererFactories,
+        latexTypesetter: new solara.KatexTypesetter(),
+    });
+
+    let widgetManager = makeWidgetManager();
+    // it seems if we attach this to early, it will not be called
+    app.$data.loading_text = 'Loading app';
+    const path = window.location.pathname.slice(solara.rootPath.length) + window.location.search;
+    let widgetModelId = searchParams.get('modelid');
+    // if kernelid and modelid are given as query parameters, we will use them
+    // instead of running the current solara app. This allows usage such as
+    // ipypopout, which reconnects to an existing kernel and shows a particular
+    // widget.
+    if (kernelId && widgetModelId) {
+        await widgetManager.fetchAll();
+    } else {
+        widgetModelId = await widgetManager.run(appName, {path, dark: inDarkMode(), themes: widgetThemes()});
+    }
+    await solaraMount(widgetManager, mountId, widgetModelId);
+    viewMounted = true;
+    skipReconnectedCheck = false;
+    solara.renderKatex();
+}
+
+async function solaraMount(widgetManager, mountId, modelId) {
+    console.log(`will mount widget with id ${modelId} at mount id ${mountId}`)
+
+    async function init() {
+        await Promise.all(Object.values(widgetManager._models).map(async (modelPromise) => {
+            const model = await modelPromise;
+            if (model.model_id == modelId) {
+                const view = await widgetManager.create_view(model);
+                provideWidget(mountId, view);
+            }
+        }));
+        app.$data.loadingPercentage = 0;
+        app.$data.loading_text = 'Done';
+        app.$data.loading = false;
+    }
+    if (document.readyState === 'complete') {
+        init()
+    } else {
+        window.addEventListener('load', init);
+    }
+}
+</script>
+    <script>/*
+path=/static/ansi.js
+*//* Copied from: https://github.com/jupyterlab/jupyterlab/blob/9284892500c9338852532d79d6c5b467c61d797b/packages/rendermime/src/renderers.ts#L881 */
+const ANSI_COLORS = [
+    'ansi-black',
+    'ansi-red',
+    'ansi-green',
+    'ansi-yellow',
+    'ansi-blue',
+    'ansi-magenta',
+    'ansi-cyan',
+    'ansi-white',
+    'ansi-black-intense',
+    'ansi-red-intense',
+    'ansi-green-intense',
+    'ansi-yellow-intense',
+    'ansi-blue-intense',
+    'ansi-magenta-intense',
+    'ansi-cyan-intense',
+    'ansi-white-intense'
+];
+
+/**
+ * Create HTML tags for a string with given foreground, background etc. and
+ * add them to the `out` array.
+ */
+function pushColoredChunk(
+    chunk,
+    fg,
+    bg,
+    bold,
+    underline,
+    inverse,
+    out
+) {
+    if (chunk) {
+        const classes = [];
+        const styles = [];
+
+        if (bold && typeof fg === 'number' && 0 <= fg && fg < 8) {
+            fg += 8; // Bold text uses "intense" colors
+        }
+        if (inverse) {
+            [fg, bg] = [bg, fg];
+        }
+
+        if (typeof fg === 'number') {
+            classes.push(ANSI_COLORS[fg] + '-fg');
+        } else if (fg.length) {
+            styles.push(`color: rgb(${fg})`);
+        } else if (inverse) {
+            classes.push('ansi-default-inverse-fg');
+        }
+
+        if (typeof bg === 'number') {
+            classes.push(ANSI_COLORS[bg] + '-bg');
+        } else if (bg.length) {
+            styles.push(`background-color: rgb(${bg})`);
+        } else if (inverse) {
+            classes.push('ansi-default-inverse-bg');
+        }
+
+        if (bold) {
+            classes.push('ansi-bold');
+        }
+
+        if (underline) {
+            classes.push('ansi-underline');
+        }
+
+        if (classes.length || styles.length) {
+            out.push('<span');
+            if (classes.length) {
+                out.push(` class="${classes.join(' ')}"`);
+            }
+            if (styles.length) {
+                out.push(` style="${styles.join('; ')}"`);
+            }
+            out.push('>');
+            out.push(chunk);
+            out.push('</span>');
+        } else {
+            out.push(chunk);
+        }
+    }
+}
+
+/**
+ * Convert ANSI extended colors to R/G/B triple.
+ */
+function getExtendedColors(numbers) {
+    let r;
+    let g;
+    let b;
+    const n = numbers.shift();
+    if (n === 2 && numbers.length >= 3) {
+        // 24-bit RGB
+        r = numbers.shift();
+        g = numbers.shift();
+        b = numbers.shift();
+        if ([r, g, b].some(c => c < 0 || 255 < c)) {
+            throw new RangeError('Invalid range for RGB colors');
+        }
+    } else if (n === 5 && numbers.length >= 1) {
+        // 256 colors
+        const idx = numbers.shift();
+        if (idx < 0) {
+            throw new RangeError('Color index must be >= 0');
+        } else if (idx < 16) {
+            // 16 default terminal colors
+            return idx;
+        } else if (idx < 232) {
+            // 6x6x6 color cube, see https://stackoverflow.com/a/27165165/500098
+            r = Math.floor((idx - 16) / 36);
+            r = r > 0 ? 55 + r * 40 : 0;
+            g = Math.floor(((idx - 16) % 36) / 6);
+            g = g > 0 ? 55 + g * 40 : 0;
+            b = (idx - 16) % 6;
+            b = b > 0 ? 55 + b * 40 : 0;
+        } else if (idx < 256) {
+            // grayscale, see https://stackoverflow.com/a/27165165/500098
+            r = g = b = (idx - 232) * 10 + 8;
+        } else {
+            throw new RangeError('Color index must be < 256');
+        }
+    } else {
+        throw new RangeError('Invalid extended color specification');
+    }
+    return [r, g, b];
+}
+
+/**
+ * Transform ANSI color escape codes into HTML <span> tags with CSS
+ * classes such as "ansi-green-intense-fg".
+ * The actual colors used are set in the CSS file.
+ * This also removes non-color escape sequences.
+ * This is supposed to have the same behavior as nbconvert.filters.ansi2html()
+ */
+function ansiSpan(str) {
+    const ansiRe = /\x1b\[(.*?)([@-~])/g; // eslint-disable-line no-control-regex
+    let fg = [];
+    let bg = [];
+    let bold = false;
+    let underline = false;
+    let inverse = false;
+    let match;
+    const out = [];
+    const numbers = [];
+    let start = 0;
+
+    //str = _.escape(str);
+
+    str += '\x1b[m'; // Ensure markup for trailing text
+    // tslint:disable-next-line
+    while ((match = ansiRe.exec(str))) {
+        if (match[2] === 'm') {
+            const items = match[1].split(';');
+            for (let i = 0; i < items.length; i++) {
+                const item = items[i];
+                if (item === '') {
+                    numbers.push(0);
+                } else if (item.search(/^\d+$/) !== -1) {
+                    numbers.push(parseInt(item, 10));
+                } else {
+                    // Ignored: Invalid color specification
+                    numbers.length = 0;
+                    break;
+                }
+            }
+        } else {
+            // Ignored: Not a color code
+        }
+        const chunk = str.substring(start, match.index);
+        pushColoredChunk(chunk, fg, bg, bold, underline, inverse, out);
+        start = ansiRe.lastIndex;
+
+        while (numbers.length) {
+            const n = numbers.shift();
+            switch (n) {
+                case 0:
+                    fg = bg = [];
+                    bold = false;
+                    underline = false;
+                    inverse = false;
+                    break;
+                case 1:
+                case 5:
+                    bold = true;
+                    break;
+                case 4:
+                    underline = true;
+                    break;
+                case 7:
+                    inverse = true;
+                    break;
+                case 21:
+                case 22:
+                    bold = false;
+                    break;
+                case 24:
+                    underline = false;
+                    break;
+                case 27:
+                    inverse = false;
+                    break;
+                case 30:
+                case 31:
+                case 32:
+                case 33:
+                case 34:
+                case 35:
+                case 36:
+                case 37:
+                    fg = n - 30;
+                    break;
+                case 38:
+                    try {
+                        fg = getExtendedColors(numbers);
+                    } catch (e) {
+                        numbers.length = 0;
+                    }
+                    break;
+                case 39:
+                    fg = [];
+                    break;
+                case 40:
+                case 41:
+                case 42:
+                case 43:
+                case 44:
+                case 45:
+                case 46:
+                case 47:
+                    bg = n - 40;
+                    break;
+                case 48:
+                    try {
+                        bg = getExtendedColors(numbers);
+                    } catch (e) {
+                        numbers.length = 0;
+                    }
+                    break;
+                case 49:
+                    bg = [];
+                    break;
+                case 90:
+                case 91:
+                case 92:
+                case 93:
+                case 94:
+                case 95:
+                case 96:
+                case 97:
+                    fg = n - 90 + 8;
+                    break;
+                case 100:
+                case 101:
+                case 102:
+                case 103:
+                case 104:
+                case 105:
+                case 106:
+                case 107:
+                    bg = n - 100 + 8;
+                    break;
+                default:
+                // Unknown codes are ignored
+            }
+        }
+    }
+    return out.join('');
+}
+</script>
+
+    <script>
+        solara.production = true;
+        const themeVariants = ['light', 'dark', 'auto']
+        solara.preRendered = 90426 > 0
+        if(solara.preRendered) {
+            document.body.classList.add('solara-ssg', 'solara-pre-rendered');
+        } else {
+            document.body.classList.add('solara-no-ssg');
+        }
+
+    </script>
+
+    <script>
+        window.solara.browser_platform = false;
+        
+        var debug = true;
+
+        var appComponent = {
+            // if we do prerendering, keep it unmounted, and mount
+            // when loading becomes false
+            el: solara.preRendered ? null : '#app' ,
+            template: '#vue-app-template',
+            created() {
+                const original_$forceUpdate = this.$forceUpdate.bind(this);
+                this.$forceUpdate = (() => {
+                    this.forceUpdateTrigger += 1;
+                    original_$forceUpdate();
+                });
+                // in case we are showing a popop (e.g. using ipypopout), hide the banner
+                if(searchParams.has('modelid')) {
+                    this.showBanner = false;
+                }
+            },
+            mounted() {
+                document.querySelector('#app').removeAttribute("style");
+                const setVuetifyTheme = (dark) => {
+                    if (Vue.version.startsWith('3')) {
+                        const name = this.$vuetify.theme.global.name;
+                        if (name && typeof name === 'object') {
+                            name.value = dark ? 'dark' : 'light';
+                        } else {
+                            this.$vuetify.theme.global.name = dark ? 'dark' : 'light';
+                        }
+                    } else {
+                        this.$vuetify.theme.dark = dark;
+                    }
+                };
+                setVuetifyTheme(inDarkMode());
+                // listen to change in preferred color scheme (e.g if choosing dark in OSX)
+                window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', event => {
+                    setVuetifyTheme(inDarkMode());
+                });
+                document.getElementById('pre-render-theme').remove();
+            },
+            methods: {
+                setCancelAutoRefresh() {
+                    this.needsRefresh = false;
+                    this.cancelAutoRefresh = true;
+                },
+                reload() {
+                    location.reload();
+                },
+            },
+            watch: {
+                kernelBusy: function (value) {
+                    if(this._lastBusyTimer) {
+                        clearTimeout(this._lastBusyTimer)
+                    }
+                    if(value) {
+                        this._lastBusyTimer = setTimeout(() => {
+                            this.kernelBusyLong = value;
+                        }, 300);
+                    } else {
+                        this.kernelBusyLong = value;
+                    }
+                },
+                loading: function (value) {
+                    // if preRendered, the app is not mounted yet
+                    // so we mount it when loading becomes false
+                    if (solara.preRendered && !this.mounted) {
+                        function waitForAnimation(element) {
+                            return new Promise((resolve) => {
+                                element.addEventListener('animationend', resolve, { once: true });
+                            });
+                        }
+
+                        function waitForAllAnimations(elements) {
+                            const animationPromises = Array.from(elements).map(element => waitForAnimation(element));
+                            return Promise.all(animationPromises);
+                        }
+
+                        (async () => {
+                            await waitForAllAnimations(document.querySelectorAll('.solara-ssg-wait-for-animation'));
+                            console.log("animation finished");
+                            document.body.classList.remove('solara-pre-rendered');
+                            document.body.classList.add('solara-pre-rendered-finished');
+                            this.isMounted = true;
+                            this.$mount("#app")
+                        })();
+                    } else {
+                        this.isMounted = true;
+                    }
+                },
+                needsRefresh: function (value) {
+                    // a pinned kernel id (e.g. ipypopout) survives a reload, so a reload would
+                    // hit the same dead kernel again: show the dialog instead
+                    const kernelPinned = !!new URLSearchParams(window.location.search).get('kernelid');
+                    if(solara.forceRefresh && !kernelPinned) {
+                        this.reload();
+                    } else if (this.needsRefresh && !this.cancelAutoRefresh && !solara.production && !kernelPinned) {
+                        console.log('value for needRefresh', value);
+                        setTimeout(() => {
+                            console.log('this.autoRefreshCount', this.autoRefreshCount)
+                            this.autoRefreshCount = this.autoRefreshCount - 1;
+                        }, 1000);
+                    }
+                },
+                autoRefreshCount: function (value) {
+                    console.log('value for autoRefreshCount', value);
+                    if (value == 0) {
+                        if (!this.cancelAutoRefresh)
+                            this.reload();
+                    } else if (value > 0) {
+                        setTimeout(() => {
+                            console.log('this.autoRefreshCount!', this.autoRefreshCount)
+                            this.autoRefreshCount = this.autoRefreshCount - 1;
+                        }, 1000);
+                    }
+                },
+                '$vuetify.theme.dark': function (value) {
+                    if ( value ) {
+                        changeThemeCSS('dark');
+                        appContainer.classList.remove('theme--light');
+                        appContainer.classList.add('theme--dark');
+                    } else {
+                        changeThemeCSS('light');
+                        appContainer.classList.remove('theme--dark');
+                        appContainer.classList.add('theme--light');
+                    }
+                }
+            },
+            data() {
+                return {
+                    forceUpdateTrigger: 0,
+                    loading_text: "Loading resources",
+                    loadingPercentage: -1,
+                    loading: true,
+                    title: "No title",
+                    solaraDebugMessages: [],
+                    outputMessages: [],
+                    theme: theme,
+                    vue3: Vue.version.startsWith('3'),
+                    debug: debug,
+                    connectionStatus: null,
+                    wasConnected: false,
+                    // soft-remount state (§6.2): remountKey is bound as :key on the mount point so
+                    // bumping it destroys/recreates it; remounting drives the "Restoring session…" indicator
+                    remountKey: 0,
+                    remounting: false,
+                    needsRefresh: false,
+                    cancelAutoRefresh: false,
+                    autoRefreshCount: 3,
+                    kernelBusy: false,
+                    isMounted: false,
+                    loadingPage: false,
+                    _lastBusyTimer: null,
+                    kernelBusyLong: false,
+                    showBanner: theme.show_banner,
+                    // outputMessages: [{ name: 'stderr', text: 'lala' }],
+                }
+            }
+        };
+        const vue3 = Vue.version.startsWith('3');
+        const vuetifyThemesV2 = Object.fromEntries(
+            Object.entries(vuetifyThemes || {}).map(([name, theme]) => [name, theme.colors || theme])
+        );
+        if(vue3) {
+            var app = Vue.createApp(appComponent).use(vuetifyPlugin)
+                .component("jupyter-widget-mount-point", jupyterWidgetMountPoint)
+                .mount('#app');
+
+        } else {
+            Vue.component('jupyter-widget-mount-point', jupyterWidgetMountPoint);
+            Vue.use(Vuetify);
+            var app = new Vue({
+                vuetify: new Vuetify({
+                    theme: {
+                        dark: inDarkMode(),
+                        themes: vuetifyThemesV2,
+                    },
+                }),
+                ...appComponent,
+            });
+        }
+        // Loading classic notebook extensions.
+        window.enable_nbextensions = true;
+        nbextensionHashes = {"anywidget/extension": "e9b5dbf071eac91be9939f2a97e7ea2f", "bqplot/extension": "6d2c9fac50d82b51ee6448e3498d0b3e", "ipycanvas/extension": "d4fbdf5b5e8e7711d8b374d3645c30bd", "jupyter-leaflet/extension": "d11754129ee46286a356acd6cf489bba", "jupyter-vue/extension": "4958e0918398daeb9936d1be0246f34e", "jupyter-vuetify/extension": "1d2192ef2b25a42093434cb66e69f312"};
+        requirejs.config({
+            baseUrl: '/jupyter',
+            waitSeconds: 3000,
+            map: {
+                '*': {
+                        'jupyter-vue': 'nbextensions/jupyter-vue/nodeps',
+            'jupyter-vuetify': 'nbextensions/jupyter-vuetify/nodeps',
+            },
+                },
+                // Add cache busting to the urlArgs to ensure latest versions of nbextensions are loaded
+                urlArgs: function (id, url) {
+                    // An extension's hash covers the folder it owns (see nbextension_hash), so every
+                    // file in that folder (extension.js, nodeps.js, index.js, ...) is versioned by it,
+                    // and the server can mark these urls immutable. Match on the resolved url: ids
+                    // may carry a root path prefix (/jupyter/nbextensions/...).
+                    if (url.indexOf("nbextensions/") === -1) {
+                        return '';
+                    }
+                    const path = url.split("?")[0].replace(/^.*?nbextensions\//, "").replace(/\.js$/, "");
+                    const folder = path.split("/")[0];
+                    const extensionName = Object.prototype.hasOwnProperty.call(nbextensionHashes, path) ? path : Object.keys(nbextensionHashes).find((name) => name.split("/")[0] === folder);
+                    if (extensionName !== undefined) {
+                        // Check if the url already has a query string, if so, append the hash as an additional parameter
+                        return (url.indexOf('?') === -1 ? '?' : '&') + nbextensionHashes[extensionName];
+                    } else {
+                        return '';
+                    }
+                },
+            });
+        requirejs([
+            "/jupyter/nbextensions/ipycanvas/extension.js",
+            "/jupyter/nbextensions/bqplot/extension.js",
+            "/jupyter/nbextensions/jupyter-leaflet/extension.js",
+            "/jupyter/nbextensions/anywidget/extension.js",
+            
+        ]);
+        (async function () {
+            await Promise.all([
+                solaraInit('solara-main')
+            ]);
+        })();
+
+    </script>
+
+</html>
