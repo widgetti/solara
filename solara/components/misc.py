@@ -1,5 +1,5 @@
 import warnings
-from typing import Any, Callable, Dict, List, Union
+from typing import Any, Callable, Dict, List, Mapping, Union
 
 import reacton
 import reacton.core
@@ -260,7 +260,7 @@ def Row(children=[], gap="12px", justify="start", margin: int = 0, classes: List
 
 @solara.component
 def Column(
-    children=[], gap="12px", align="stretch", margin: int = 0, classes: List[str] = [], style: Union[str, Dict[str, Union[str, int, float]], None] = None
+    children=[], gap="12px", align="stretch", margin: int = 0, classes: List[str] = [], style: Union[str, Mapping[str, Union[str, int, float]], None] = None
 ):
     """Lays out children in a column on top of each other, with the given gap between them.
 
