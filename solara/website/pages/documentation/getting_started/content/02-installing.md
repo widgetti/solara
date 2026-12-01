@@ -36,16 +36,20 @@ Now install Solara using pip:
 
 If you want to install an unreleased version of Solara (e.g. because we just merged a feature you need)
 
+The `solara` package pins `solara-ui` and `solara-server` to the same (unreleased) version, so all three packages need to come from GitHub:
 
 ```
-$ pip install "solara @ git+https://github.com/widgetti/solara"
+$ pip install "solara-ui[all] @ git+https://github.com/widgetti/solara" \
+    "solara-server[starlette,dev] @ git+https://github.com/widgetti/solara#subdirectory=packages/solara-server" \
+    "solara @ git+https://github.com/widgetti/solara#subdirectory=packages/solara-meta"
 ```
 
-Or put the following in your `requirements.txt`:
+Or put the following in your `requirements.txt` (this does not need git):
 
 ```
-solara @ https://github.com/widgetti/solara/package/archive/master.tar.gz
-
+solara-ui[all] @ https://github.com/widgetti/solara/archive/master.tar.gz
+solara-server[starlette,dev] @ https://github.com/widgetti/solara/archive/master.tar.gz#subdirectory=packages/solara-server
+solara @ https://github.com/widgetti/solara/archive/master.tar.gz#subdirectory=packages/solara-meta
 ```
 
 If you want to do development on Solara, read the [development documentation](/documentation/advanced/development/setup).
