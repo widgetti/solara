@@ -1,3 +1,3 @@
 "Enterprise features for Solara"
 
-__version__ = "1.66.4"
+__version__ = "1.66.5"
