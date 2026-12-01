@@ -24,16 +24,12 @@
                 :data-name="name"
                 @mouseenter="showTooltip($event, name)"
                 @mouseleave="hideTooltip"
-            >{{ name }}</span><span v-if="size" class="solara-file-list-size">- {{ size }}</span>
+            >{{ name }}</span><span v-if="size" class="solara-file-list-size"> - {{ size }}</span>
           </v-list-item-title>
         </div>
       </v-list-item>
     </v-list>
-    <div
-        v-if="hover_tooltip"
-        class="solara-file-list-tooltip"
-        :style="{top: hover_tooltip.top + 'px', left: hover_tooltip.left + 'px', maxWidth: hover_tooltip.maxWidth + 'px'}"
-    >{{ hover_tooltip.name }}</div>
+    <div ref="tooltip" class="solara-file-list-tooltip" style="display: none"></div>
   </v-sheet>
 </template>
 
@@ -46,8 +42,6 @@ module.exports = {
       range_base: null,
       // Match the Vue 2 template: update highlighting before the Python round trip.
       optimistic_selected_names: this.selected_names || [],
-      // not "tooltip": that name is a widget trait and would sync to Python
-      hover_tooltip: null,
     }
   },
   methods: {
@@ -92,7 +86,7 @@ module.exports = {
       this.double_click_event = { name, is_file, click_id: this.click_id }
     },
     scheduleFit() {
-      if (this._fitFrame) return
+      if (this._fitFrame || this._destroyed) return
       this._fitFrame = requestAnimationFrame(() => {
         this._fitFrame = null
         this.fitNames()
@@ -108,8 +102,10 @@ module.exports = {
       const scrollpane = this.$refs.scrollpane.$el
       const elements = scrollpane.querySelectorAll('.solara-file-list-name-text')
       if (!elements.length) return
-      const rowHeight = elements[0].closest('.v-list-item').offsetHeight || 28
-      const listTop = elements[0].closest('.v-list-item').offsetTop
+      const firstRow = elements[0].closest('.v-list-item')
+      const rowHeight = firstRow.offsetHeight || 28
+      // the top of the first row inside the scrolled content of the scroll pane
+      const listTop = firstRow.getBoundingClientRect().top - scrollpane.getBoundingClientRect().top - scrollpane.clientTop + scrollpane.scrollTop
       const first = Math.max(0, Math.floor((scrollpane.scrollTop - listTop) / rowHeight) - 5)
       const last = Math.min(elements.length, Math.ceil((scrollpane.scrollTop - listTop + scrollpane.clientHeight) / rowHeight) + 5)
       // read all layout first, then write, so the browser lays out only once
@@ -117,10 +113,10 @@ module.exports = {
       for (let i = first; i < last; i++) {
         const element = elements[i]
         const size = element.nextElementSibling
-        const sizeWidth = size ? size.getBoundingClientRect().width + parseFloat(getComputedStyle(size).marginLeft) : 0
+        const sizeWidth = size ? size.getBoundingClientRect().width : 0
         // keep a pixel spare for subpixel rounding; the CSS end ellipsis remains as a fallback
         const available = Math.floor(element.parentElement.clientWidth - sizeWidth - 1)
-        const key = this.ellipsis + '|' + available
+        const key = this.ellipsis + '|' + available + '|' + (this._fontGeneration || 0)
         if (element._solaraFitKey !== key) rows.push({ element, available, key, style: getComputedStyle(element) })
       }
       const canvas = this._measureCanvas || (this._measureCanvas = document.createElement('canvas'))
@@ -141,12 +137,16 @@ module.exports = {
     fitName(context, name, available) {
       const width = text => context.measureText(text).width
       if (available <= 0 || width(name) <= available) return name
+      // cut between user-perceived characters, so we never split an emoji or accented letter
+      const parts = typeof Intl !== 'undefined' && Intl.Segmenter
+        ? Array.from(new Intl.Segmenter().segment(name), segment => segment.segment)
+        : Array.from(name)
       const cut = this.ellipsis === 'middle'
-        ? kept => name.slice(0, Math.ceil(kept / 2)) + '…' + name.slice(name.length - Math.floor(kept / 2))
-        : kept => name.slice(0, kept) + '…'
+        ? kept => parts.slice(0, Math.ceil(kept / 2)).join('') + '…' + parts.slice(parts.length - Math.floor(kept / 2)).join('')
+        : kept => parts.slice(0, kept).join('') + '…'
       // binary search for the largest number of characters we can keep
       let low = 0
-      let high = name.length - 1
+      let high = parts.length - 1
       while (low < high) {
         const middle = Math.ceil((low + high) / 2)
         if (width(cut(middle)) <= available) low = middle
@@ -155,18 +155,29 @@ module.exports = {
       return cut(low)
     },
     showTooltip(event, name) {
+      // We set the tooltip element directly instead of via Vue data, because a change in data
+      // would re-render the whole list, which is slow for large directories.
       const element = event.currentTarget
       const cut = element.textContent !== name || element.scrollWidth > element.clientWidth
       clearTimeout(this._tooltipTimer)
       if (!cut) return
       this._tooltipTimer = setTimeout(() => {
+        const tooltip = this.$refs.tooltip
         const rect = element.getBoundingClientRect()
-        this.hover_tooltip = { name, top: rect.bottom + 4, left: rect.left, maxWidth: Math.max(200, window.innerWidth - rect.left - 8) }
+        tooltip.textContent = name
+        tooltip.style.left = rect.left + 'px'
+        tooltip.style.maxWidth = Math.max(200, window.innerWidth - rect.left - 8) + 'px'
+        tooltip.style.top = rect.bottom + 4 + 'px'
+        tooltip.style.display = ''
+        // show it above the name when it does not fit below
+        if (rect.bottom + 4 + tooltip.offsetHeight > window.innerHeight) {
+          tooltip.style.top = Math.max(0, rect.top - 4 - tooltip.offsetHeight) + 'px'
+        }
       }, 300)
     },
     hideTooltip() {
       clearTimeout(this._tooltipTimer)
-      this.hover_tooltip = null
+      if (this.$refs.tooltip) this.$refs.tooltip.style.display = 'none'
     },
     isSelected(name) {
       if (this.use_selected_names) {
@@ -189,10 +200,16 @@ module.exports = {
     this._resizeObserver = new ResizeObserver(() => this.scheduleFit())
     this._resizeObserver.observe(element)
     // the first fit can run before web fonts load, which changes the text widths
-    if (document.fonts) document.fonts.ready.then(() => this.scheduleFit())
+    if (document.fonts) {
+      document.fonts.ready.then(() => {
+        this._fontGeneration = (this._fontGeneration || 0) + 1
+        this.scheduleFit()
+      })
+    }
     this.scheduleFit()
   },
   beforeUnmount() {
+    this._destroyed = true
     this._resizeObserver.disconnect()
     cancelAnimationFrame(this._fitFrame)
     clearTimeout(this._tooltipTimer)
@@ -285,8 +302,7 @@ module.exports = {
 
 .solara-file-list .solara-file-list-size {
   flex: none;
-  margin-left: 0.3em;
-  white-space: nowrap;
+  white-space: pre;
 }
 
 .solara-file-list-tooltip {
