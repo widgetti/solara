@@ -848,3 +848,21 @@ def test_file_browser_symlink_parent_navigation(tmpdir: Path):
     assert "symlinkdir" in file_names
 
     rc.close()
+
+
+def test_file_browser_ellipsis(tmp_path: Path):
+    @solara.component
+    def Test():
+        with solara.Column() as main:
+            solara.FileBrowser(tmp_path)
+            solara.FileBrowser(tmp_path, ellipsis="middle")
+            solara.FileBrowserMultiple(tmp_path, ellipsis="middle")
+        return main
+
+    box, rc = solara.render(Test(), handle_error=False)
+    lists = rc.find(solara.components.file_browser.FileListWidget).widgets
+    assert [widget.ellipsis for widget in lists] == ["end", "middle", "middle"]
+    rc.close()
+
+    with pytest.raises(ValueError, match="ellipsis"):
+        solara.render_fixed(solara.FileBrowser(tmp_path, ellipsis="start"), handle_error=False)  # type: ignore[arg-type]
