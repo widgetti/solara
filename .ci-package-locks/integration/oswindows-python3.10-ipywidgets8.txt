@@ -11,7 +11,7 @@ ast_serialize==0.13.1
 asttokens==3.0.2
 async-timeout==5.0.1
 attrs==26.1.0
-Authlib==1.9.10
+Authlib==1.9.11
 babel==2.19.0
 backports.asyncio.runner==1.2.0
 beautifulsoup4==4.15.0
@@ -133,7 +133,7 @@ notebook==6.5.4
 notebook_shim==0.2.4
 numpy==1.26.4
 objgraph==3.7.0
-openai==3.62.0
+openai==3.63.0
 overrides==7.7.0
 packaging==26.4
 pandas==2.3.3
