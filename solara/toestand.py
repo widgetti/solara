@@ -945,8 +945,9 @@ class Computed(Reactive[S]):
             s = self_ref()
             if s is None:
                 return
-            with s._auto_subscriber.value:
-                s.set(f())
+            with s._auto_subscriber.peek():
+                value = f()
+            s.set(value)
 
         import functools
 

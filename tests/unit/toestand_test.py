@@ -1966,3 +1966,113 @@ def test_unregistered_singleton_and_computed_are_freed_without_gc(cls, kernel_co
         assert ref() is None
     finally:
         gc.enable()
+
+
+class _NeverEqualRow:
+    """Mimics an ORM row loaded in a fresh session (identity equality, never compares equal)."""
+
+    def __init__(self, row_id: int = 0):
+        self.id = row_id
+
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+    __hash__ = object.__hash__
+
+
+def test_computed_listener_reading_value_does_not_self_subscribe(kernel_context):
+    """Computed.on_change must exit its auto-subscriber before calling s.set(value)."""
+    source = Reactive(0)
+    calls = 0
+
+    @solara.lab.computed
+    def derived():
+        nonlocal calls
+        calls += 1
+        return _NeverEqualRow(source.value)
+
+    unsub = derived.subscribe_change(lambda _new, _old: derived.value)
+    try:
+        assert derived.value.id == 0
+        source.value = 1  # listener reads derived.value during fire()
+        source.value = 2  # would hit RecursionError if derived subscribed to itself
+    finally:
+        unsub()
+
+    assert calls == 3
+    manager = cast(toestand.Computed, derived)._auto_subscriber.peek()
+    assert derived not in manager.subscribed
+    assert derived not in manager.subscribed_previous_run
+
+
+def test_computed_recompute_effect_reading_value_does_not_recurse(kernel_context):
+    """A Computed initialized outside render must not subscribe to reads in a synchronous Reacton effect."""
+    auth_user = Reactive(1)
+    items = Reactive(["item-1"])
+    loaded_for = Reactive(1)
+    effect_errors: List[BaseException] = []
+
+    @solara.lab.computed
+    def current_user():
+        return _NeverEqualRow(auth_user.value)
+
+    @solara.lab.computed
+    def viewer_id():
+        return current_user.value.id
+
+    # First evaluation outside any RenderContext -> auth_user -> current_user captures rc=None.
+    assert current_user.value.id == 1
+
+    @solara.component
+    def Page():
+        vid = viewer_id.value
+
+        def sync_items():
+            try:
+                user = current_user.value
+                has_items = bool(items.value)
+                if loaded_for.value != user.id and has_items:
+                    loaded_for.set(user.id)
+                    items.set([])
+            except BaseException as exc:
+                effect_errors.append(exc)
+                raise
+
+        solara.use_effect(sync_items, dependencies=[vid])
+        return solara.Text(f"viewer={vid}")
+
+    _, rc = solara.render(Page(), handle_error=False)
+    try:
+        # Triggers current_user.on_change -> fire -> Context(rc).__exit__ -> rc.render -> sync_items.
+        auth_user.value = 2
+        assert effect_errors == []
+        assert items.value == []
+    finally:
+        rc.close()
+
+
+def test_computed_dropped_dependency_unsubscribed_before_fire(kernel_context):
+    """When a Computed drops a dependency, a listener notified by that update must not re-trigger via it."""
+    use_b = Reactive(True)
+    b = Reactive(10)
+    calls = 0
+
+    @solara.lab.computed
+    def derived():
+        nonlocal calls
+        calls += 1
+        return b.value if use_b.value else 0
+
+    def on_derived_change(new, _old):
+        if new == 0:
+            b.value = 99
+
+    unsub = derived.subscribe_change(on_derived_change)
+    try:
+        assert derived.value == 10
+        assert calls == 1
+        use_b.value = False
+        assert derived.value == 0
+        assert calls == 2
+    finally:
+        unsub()
