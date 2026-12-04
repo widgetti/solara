@@ -67,7 +67,7 @@ import solara.settings
 from solara.server.threaded import ServerBase
 
 from . import app as appmod
-from . import compress, kernel_context, server, settings, telemetry, websocket
+from . import compress, kernel_context, server, settings, telemetry, vue_templates, websocket
 from .cdn_helper import cdn_url_path, get_path
 
 os.environ["SERVER_SOFTWARE"] = "solara/" + str(solara.__version__)
@@ -541,6 +541,30 @@ async def evict(request: Request):
     return Response(status_code=200)
 
 
+async def vue_template(request: Request) -> Response:
+    if settings.oauth.private and (not has_auth_support or not request.user.is_authenticated):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    filename = request.path_params["filename"]
+    prepared = vue_templates.prepare_template_response(
+        filename,
+        request.headers.get("accept-encoding", ""),
+        request.headers.get("if-none-match"),
+    )
+    if prepared is None:
+        return Response(status_code=404)
+    status, body, headers, pending = prepared
+    if status == 304:
+        return Response(status_code=304, headers=headers)
+    if pending is not None:
+        sha, raw, encoding = pending
+        body = await anyio.to_thread.run_sync(vue_templates.compress_and_cache, sha, raw, encoding)
+    assert body is not None
+    if request.method == "HEAD":
+        headers["Content-Length"] = str(len(body))
+        return Response(content=b"", status_code=200, headers=headers)
+    return Response(content=body, status_code=200, headers=headers)
+
+
 async def root(request: Request, fullpath: str = ""):
     forwarded_host = request.headers.get("x-forwarded-host")
     forwarded_proto = request.headers.get("x-forwarded-proto")
@@ -867,6 +891,8 @@ class StaticCdn(StaticFilesOptionalAuth):
 
 
 def on_startup():
+    if settings.server.vue_templates_http:
+        vue_templates.warn_if_unsupported()
     appmod.ensure_apps_initialized()
     # fail fast on a misconfigured state-persistence deployment (secrets/pickle gate; §5.6)
     try:
@@ -1168,6 +1194,7 @@ routes = [
     Route("/_solara/api/close/{kernel_id}", endpoint=close, methods=["POST"]),
     # dev/test-only, fail-closed (§6.4): the handler returns 404 unless explicitly enabled
     Route("/_solara/api/evict/{kernel_id}", endpoint=evict, methods=["POST"]),
+    Route("/_solara/vue-template/{filename:path}", endpoint=vue_template, methods=["GET", "HEAD"]),
     # only enable when the proxy is turned on, otherwise if the directory does not exists we will get an exception
     *([Mount(f"/{cdn_url_path}", app=StaticCdn(directory=settings.assets.proxy_cache_dir))] if solara.settings.assets.proxy else []),
     Mount(f"{prefix}/static/public", app=StaticPublic()),
