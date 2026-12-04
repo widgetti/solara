@@ -480,6 +480,9 @@ async function solaraInit(mountId, appName) {
                 return;
             }
             await solaraMount(manager, mountId, modelId);
+            if (superseded()) {
+                return;
+            }
             viewMounted = true;
             solara.debug.remountCount++;
         } catch (e) {
@@ -684,9 +687,11 @@ async function solaraMount(widgetManager, mountId, modelId) {
         app.$data.loading_text = 'Done';
         app.$data.loading = false;
     }
-    if (document.readyState === 'complete') {
-        init()
+    if (document.readyState !== 'loading') {
+        await init();
     } else {
-        window.addEventListener('load', init);
+        await new Promise((resolve, reject) => {
+            document.addEventListener('DOMContentLoaded', () => init().then(resolve, reject), { once: true });
+        });
     }
 }

@@ -359,3 +359,57 @@ def test_app_that_fails_to_load_does_not_break_the_next_test(solara_app, tmp_pat
             pass
     with solara_app("tests.integration.testapp"):
         pass
+
+
+def test_nodeps_preloads_match_requirejs_without_double_fetch(page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path):
+    with extra_include_path(HERE), solara_app("server_test:ClickButton"):
+        context = page_session.context.browser.new_context()
+        try:
+            page = context.new_page()
+            requests_seen = []
+            page.on("request", lambda req: requests_seen.append(req.url))
+            page.goto(solara_server.base_url)
+            page.locator("text=Clicked: 0").wait_for()
+
+            vue_reqs = [u for u in requests_seen if "/nbextensions/jupyter-vue/nodeps.js" in u]
+            vuetify_reqs = [u for u in requests_seen if "/nbextensions/jupyter-vuetify/nodeps.js" in u]
+            assert len(vue_reqs) == 1, f"expected single preloaded fetch for jupyter-vue/nodeps.js, got {vue_reqs}"
+            assert len(vuetify_reqs) == 1, f"expected single preloaded fetch for jupyter-vuetify/nodeps.js, got {vuetify_reqs}"
+        finally:
+            context.close()
+
+
+def test_mounts_before_window_load(page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path):
+    with extra_include_path(HERE), solara_app("server_test:ClickButton"):
+        context = page_session.context.browser.new_context()
+        pending_routes = []
+        try:
+            page = context.new_page()
+
+            def inject_slow_image(route: playwright.sync_api.Route):
+                response = route.fetch()
+                text = response.text()
+                body = text.replace(
+                    "</html>",
+                    '<img src="/static/assets/slow-subresource-test.png" alt="" /></html>',
+                )
+                assert body != text
+                route.fulfill(response=response, body=body)
+
+            def hold_image(route: playwright.sync_api.Route):
+                pending_routes.append(route)
+
+            page.route(solara_server.base_url + "/", inject_slow_image)
+            page.route("**/slow-subresource-test.png", hold_image)
+
+            page.goto(solara_server.base_url + "/", wait_until="domcontentloaded")
+            page.locator("text=Clicked: 0").wait_for()
+            assert len(pending_routes) == 1
+            assert page.evaluate("document.readyState") == "interactive"
+        finally:
+            for route in pending_routes:
+                try:
+                    route.abort()
+                except Exception:
+                    pass
+            context.close()
