@@ -94,15 +94,17 @@ class _SubscriptionLeakCheck:
 
 # per kernel context id: subscriptions to check for leaks when it closes
 # (popped by the on_close report; VirtualKernelContext itself is unhashable)
+_subscription_checks_lock = threading.Lock()
 _pending_subscription_checks: Dict[str, list] = {}
 _warned_sites: Set[str] = set()
 _internal_packages_paths = None
 
 
 def _warn_once(site: str, message: str):
-    if site in _warned_sites:
-        return
-    _warned_sites.add(site)
+    with _subscription_checks_lock:
+        if site in _warned_sites:
+            return
+        _warned_sites.add(site)
     warnings.warn(message, UserWarning, stacklevel=3)
 
 
@@ -170,10 +172,37 @@ def merge_state(d1: S, **kwargs) -> S:
     return cast(S, {**cast(dict, d1), **kwargs})
 
 
+class _ListenerEntry(tuple):
+    """2-tuple (listener, context) using identity hashing and equality.
+
+    Stored in ValueBase.listeners and listeners2 sets under _listeners_lock.
+    Identity hashing and equality ensure set.add() and set.discard() never
+    invoke user listener.__hash__ or listener.__eq__ while _listeners_lock
+    is held, avoiding re-entrancy and cross-thread lock-order deadlocks on
+    all Python versions.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, listener, context):
+        return super().__new__(cls, (listener, context))
+
+    __hash__ = object.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+    def __ne__(self, other: object) -> bool:
+        return self is not other
+
+
 class ValueBase(Generic[T]):
     def __init__(self, merge: Callable = merge_state, equals=equals_extra):
         self.merge = merge
         self.equals = equals
+        # leaf lock guarding self.listeners and self.listeners2; never held across
+        # callbacks or user __hash__/__eq__ (entries use _ListenerEntry identity)
+        self._listeners_lock = threading.Lock()
         self.listeners: Dict[str, Set[Tuple[Callable[[T], None], Optional[ContextManager]]]] = defaultdict(set)
         self.listeners2: Dict[str, Set[Tuple[Callable[[T, T], None], Optional[ContextManager]]]] = defaultdict(set)
 
@@ -254,19 +283,22 @@ class ValueBase(Generic[T]):
             kernel = nullcontext()
         context = Context(rc, kernel)
 
-        self.listeners[scope_id].add((listener, context))
+        entry = _ListenerEntry(listener, context)
+        with self._listeners_lock:
+            self.listeners[scope_id].add(entry)
         leak_check = self._track_subscription()
 
         def cleanup():
             if leak_check is not None:
                 leak_check.resolved = True
-            entries = self.listeners.get(scope_id)
-            if entries is not None:
-                entries.discard((listener, context))
-                # prune the scope entry itself: unsubscribing must leave no residue,
-                # or every kernel that ever subscribed leaves an empty set behind
-                if not entries:
-                    del self.listeners[scope_id]
+            with self._listeners_lock:
+                entries = self.listeners.get(scope_id)
+                if entries is not None:
+                    entries.discard(entry)
+                    # prune the scope entry itself: unsubscribing must leave no residue,
+                    # or every kernel that ever subscribed leaves an empty set behind
+                    if not entries:
+                        self.listeners.pop(scope_id, None)
 
         return cleanup
 
@@ -283,17 +315,20 @@ class ValueBase(Generic[T]):
         else:
             kernel = nullcontext()
         context = Context(rc, kernel)
-        self.listeners2[scope_id].add((listener, context))
+        entry = _ListenerEntry(listener, context)
+        with self._listeners_lock:
+            self.listeners2[scope_id].add(entry)
         leak_check = self._track_subscription()
 
         def cleanup():
             if leak_check is not None:
                 leak_check.resolved = True
-            entries = self.listeners2.get(scope_id)
-            if entries is not None:
-                entries.discard((listener, context))
-                if not entries:
-                    del self.listeners2[scope_id]
+            with self._listeners_lock:
+                entries = self.listeners2.get(scope_id)
+                if entries is not None:
+                    entries.discard(entry)
+                    if not entries:
+                        self.listeners2.pop(scope_id, None)
 
         return cleanup
 
@@ -328,13 +363,22 @@ class ValueBase(Generic[T]):
         if site is None:
             return None
         leak_check = _SubscriptionLeakCheck(site, repr(self))
-        checks = _pending_subscription_checks.setdefault(kernel_context.id, [])
-        checks.append(leak_check)
-        if len(checks) == 1:
-            kernel_id = kernel_context.id
+        kernel_id = kernel_context.id
+        with _subscription_checks_lock:
+            checks = _pending_subscription_checks.get(kernel_id)
+            if checks is None:
+                is_first = True
+                checks = []
+                _pending_subscription_checks[kernel_id] = checks
+            else:
+                is_first = False
+            checks.append(leak_check)
+        if is_first:
 
             def report():
-                for check in _pending_subscription_checks.pop(kernel_id, []):
+                with _subscription_checks_lock:
+                    pending = _pending_subscription_checks.pop(kernel_id, [])
+                for check in pending:
                     if not check.resolved:
                         _warn_once(
                             check.site,
@@ -353,20 +397,40 @@ class ValueBase(Generic[T]):
         # .get instead of indexing: these are defaultdicts, and indexing would
         # permanently materialize an empty set for every kernel that ever fires,
         # growing the dicts by one entry per kernel for the process lifetime
-        contexts = set()
-        for listener, context in tuple(self.listeners.get(scope_id, ())):
-            contexts.add(context)
-        for listener2, context in tuple(self.listeners2.get(scope_id, ())):
-            contexts.add(context)
+        with self._listeners_lock:
+            contexts = {context for _, context in self.listeners.get(scope_id, ())}
+            contexts.update(context for _, context in self.listeners2.get(scope_id, ()))
         if contexts:
-            for context in contexts:
-                with context or nullcontext():
-                    for listener, context_listener in tuple(self.listeners.get(scope_id, ())):
-                        if context == context_listener:
-                            listener(new)
-                    for listener2, context_listener in tuple(self.listeners2.get(scope_id, ())):
-                        if context == context_listener:
-                            listener2(new, old)
+            # Listener callbacks (and synchronous renders or effects triggered by
+            # Context.__exit__) must not register their reads on the caller's
+            # reactive_watch or reactive_used. Any nested Computed or component
+            # render entered inside a listener installs and restores its own.
+            prev_reactive_used = thread_local.reactive_used
+            prev_reactive_watch = thread_local.reactive_watch
+            thread_local.reactive_used = None
+            thread_local.reactive_watch = None
+            try:
+                for context in contexts:
+                    with context or nullcontext():
+                        with self._listeners_lock:
+                            listeners_for_ctx = [listener for listener, context_listener in self.listeners.get(scope_id, ()) if context == context_listener]
+                        try:
+                            for listener in listeners_for_ctx:
+                                listener(new)
+                        finally:
+                            # Release snapshot references outside _listeners_lock so any listener
+                            # finalizer (__del__) cannot re-enter subscribe() while holding the lock.
+                            listeners_for_ctx = []
+                        with self._listeners_lock:
+                            listeners2_for_ctx = [listener2 for listener2, context_listener in self.listeners2.get(scope_id, ()) if context == context_listener]
+                        try:
+                            for listener2 in listeners2_for_ctx:
+                                listener2(new, old)
+                        finally:
+                            listeners2_for_ctx = []
+            finally:
+                thread_local.reactive_used = prev_reactive_used
+                thread_local.reactive_watch = prev_reactive_watch
 
     def update(self, _f=None, **kwargs):
         if _f is not None:
