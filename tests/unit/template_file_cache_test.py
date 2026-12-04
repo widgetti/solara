@@ -259,14 +259,14 @@ def test_style_path_cached_in_production_server(tmp_path: Path, monkeypatch):
 
     box1, rc1 = solara.render(solara.Style(css_file), handle_error=False)
     try:
-        assert ".foo { color: red; }" in box1.children[0].template
+        assert ".foo { color: red; }" in box1.children[0].template.template
         assert read_count == 1
 
         css_file.write_text(".foo { color: blue; }", encoding="utf-8")
 
         box2, rc2 = solara.render(solara.Style(css_file), handle_error=False)
         try:
-            assert ".foo { color: red; }" in box2.children[0].template
+            assert ".foo { color: red; }" in box2.children[0].template.template
             assert read_count == 1
         finally:
             rc2.close()
@@ -286,7 +286,7 @@ def test_style_path_reloads_outside_solara_server(tmp_path: Path, monkeypatch):
 
     box1, rc1 = solara.render(solara.Style(css_file), handle_error=False)
     try:
-        assert ".foo { color: red; }" in box1.children[0].template
+        assert ".foo { color: red; }" in box1.children[0].template.template
     finally:
         rc1.close()
 
@@ -294,7 +294,7 @@ def test_style_path_reloads_outside_solara_server(tmp_path: Path, monkeypatch):
 
     box2, rc2 = solara.render(solara.Style(css_file), handle_error=False)
     try:
-        assert ".foo { color: blue; }" in box2.children[0].template
+        assert ".foo { color: blue; }" in box2.children[0].template.template
     finally:
         rc2.close()
 
@@ -309,7 +309,7 @@ def test_style_path_reloads_in_development(tmp_path: Path, monkeypatch):
 
     box1, rc1 = solara.render(solara.Style(css_file), handle_error=False)
     try:
-        assert ".foo { color: red; }" in box1.children[0].template
+        assert ".foo { color: red; }" in box1.children[0].template.template
     finally:
         rc1.close()
 
@@ -317,6 +317,6 @@ def test_style_path_reloads_in_development(tmp_path: Path, monkeypatch):
 
     box2, rc2 = solara.render(solara.Style(css_file), handle_error=False)
     try:
-        assert ".foo { color: blue; }" in box2.children[0].template
+        assert ".foo { color: blue; }" in box2.children[0].template.template
     finally:
         rc2.close()

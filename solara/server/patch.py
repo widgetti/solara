@@ -282,6 +282,8 @@ def _update_templates(path: Path):
     for context in list(kernel_context.contexts.values()):
         with context:
             for filepath, widget in context.templates.items():
+                if isinstance(filepath, str) and filepath.startswith("solara-style://"):
+                    continue
                 if reload._normalize(filepath) == reload._normalize(path):
                     widget.template = template_content
 

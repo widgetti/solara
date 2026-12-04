@@ -1,12 +1,17 @@
 import asyncio
 import functools
 import hashlib
+import json
 import logging
 import os
+import sys
+from collections import OrderedDict
 from pathlib import Path
-from typing import Optional, Tuple, Union, cast
+from typing import Any, Dict, Optional, Tuple, Union, cast
 
+import ipyvue
 import ipyvuetify as v
+import traitlets
 
 try:
     import watchfiles
@@ -18,12 +23,192 @@ import solara.server.settings
 
 logger = logging.getLogger("solara.Style")
 
+_MAX_IDLE_STYLE_TEMPLATES = 128
+_HAS_SOURCE_URL = "source_url" in ipyvue.Template.class_traits()
+_STYLE_REGISTRY_PREFIX = "solara-style://"
+
+_StyleStore = Tuple[Any, Dict[str, int], "OrderedDict[str, None]"]
+
+# Fallback per-process tracking when running outside a Solara server kernel context
+# (e.g. Jupyter notebooks). Shared Template widgets themselves live in
+# ipyvue.Template.template_registry (which Solara patches to context.templates per kernel)
+# so reacton >= 1.10.3 recognizes them as shared and never closes them as orphans.
+_global_style_active_counts: Dict[str, int] = {}
+_global_style_idle_hashes: "OrderedDict[str, None]" = OrderedDict()
+
+
+def _build_style_template(css_content: str, css_hash: str) -> str:
+    marker = f"solara-style-{css_hash}"
+    # json.dumps uses ensure_ascii=True by default (so U+2028/U+2029 are already escaped).
+    # Escape "</" so CSS containing "</script>" or "</style>" cannot close the SFC <script> block.
+    css_js = json.dumps(css_content).replace("</", "<\\/")
+    return f"""
+<template>
+    <span style="display: none">
+    </span>
+</template>
+<script>
+module.exports = {{
+  mounted() {{
+    const key = "{marker}";
+    const css = {css_js};
+    const els = (window._solaraStyleEls = window._solaraStyleEls || new WeakMap());
+    const el = document.createElement("style");
+    el.setAttribute("data-solara-style", key);
+    el._solaraStyleOwned = true;
+    el.textContent = css;
+    document.head.appendChild(el);
+    // On SSG pre-rendered pages, remove any unowned static copy sitting ahead of framework CSS
+    // now that this live instance has appended its own stylesheet at the end of <head>.
+    document.head.querySelectorAll('style[data-solara-style="' + key + '"]').forEach((existing) => {{
+      if (!existing._solaraStyleOwned) {{
+        existing.remove();
+      }}
+    }});
+    els.set(this, el);
+  }},
+  destroyed() {{
+    this.cleanup();
+  }},
+  unmounted() {{
+    this.cleanup();
+  }},
+  methods: {{
+    cleanup() {{
+      const els = window._solaraStyleEls;
+      const el = els && els.get(this);
+      if (!el) {{
+        return;
+      }}
+      els.delete(this);
+      el.remove();
+    }},
+  }},
+}};
+</script>
+"""
+
+
+def _hash_and_build_style_template(css_content: str) -> Tuple[str, str]:
+    css_hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
+    return css_hash, _build_style_template(css_content, css_hash)
+
+
+def _is_cacheable_comm(comm: Any) -> bool:
+    # Match ipyvue: a Template backed by DummyComm or a detached comm was never
+    # sent to a frontend widget manager, so don't cache it.
+    return comm is not None and type(comm).__name__ != "DummyComm" and (not hasattr(comm, "kernel") or comm.kernel is not None)
+
+
+def _get_style_template_store() -> _StyleStore:
+    kc = sys.modules.get("solara.server.kernel_context")
+    if kc is not None and kc.has_current_context():
+        context = kc.get_current_context()
+        active_counts = context.user_dicts.setdefault("solara_style_active_counts", {})
+        idle_hashes = context.user_dicts.setdefault("solara_style_idle_hashes", OrderedDict())
+        return context.templates, active_counts, idle_hashes
+    template_mod = sys.modules["ipyvue.Template"]
+    return template_mod.template_registry, _global_style_active_counts, _global_style_idle_hashes
+
+
+def _acquire_style_template(css_hash: str, template_str: str) -> Tuple[ipyvue.Template, Optional[_StyleStore]]:
+    store = _get_style_template_store()
+    registry, active_counts, idle_hashes = store
+    registry_key = _STYLE_REGISTRY_PREFIX + css_hash
+    idle_hashes.pop(css_hash, None)
+    template = registry.get(registry_key)
+    if template is not None and template.comm is not None:
+        active_counts[css_hash] = active_counts.get(css_hash, 0) + 1
+        return template, store
+
+    kwargs: Dict[str, Any] = {"template": template_str}
+    if _HAS_SOURCE_URL:
+        kwargs["source_url"] = f"solara-style-{css_hash[:12]}.vue"
+    template = ipyvue.Template(**kwargs)
+    if _is_cacheable_comm(template.comm):
+        registry[registry_key] = template
+        active_counts[css_hash] = active_counts.get(css_hash, 0) + 1
+        return template, store
+    return template, None
+
+
+def _release_style_template(css_hash: Optional[str], template: ipyvue.Template, store: Optional[_StyleStore]) -> None:
+    if store is None or css_hash is None:
+        if template.comm is not None:
+            template.close()
+        return
+
+    registry, active_counts, idle_hashes = store
+    registry_key = _STYLE_REGISTRY_PREFIX + css_hash
+    remaining = active_counts.get(css_hash, 0) - 1
+    if remaining > 0:
+        active_counts[css_hash] = remaining
+        return
+
+    active_counts.pop(css_hash, None)
+    if registry.get(registry_key) is template:
+        idle_hashes[css_hash] = None
+        idle_hashes.move_to_end(css_hash)
+        max_idle = max(0, _MAX_IDLE_STYLE_TEMPLATES)
+        while len(idle_hashes) > max_idle:
+            evict_hash, _ = idle_hashes.popitem(last=False)
+            if active_counts.get(evict_hash, 0) > 0:
+                continue
+            evicted = registry.pop(_STYLE_REGISTRY_PREFIX + evict_hash, None)
+            if evicted is not None and evicted.comm is not None:
+                evicted.close()
+    elif template.comm is not None:
+        template.close()
+
+
+class _StyleWidget(v.VuetifyTemplate):
+    # Non-synced traits (no .tag(sync=True)): never serialized over WebSocket.
+    # Resolved into a shared per-kernel ipyvue.Template inside __init__, so discarded
+    # renders never allocate Template widgets and eviction can never race a pending render.
+    style_hash = traitlets.Unicode("")
+    style_template = traitlets.Unicode("")
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        self._acquired_style_hash: Optional[str] = None
+        self._acquired_template: Optional[ipyvue.Template] = None
+        self._acquired_store: Optional[_StyleStore] = None
+        style_hash = kwargs.get("style_hash", "")
+        style_template = kwargs.get("style_template", "")
+        if style_hash and style_template and "template" not in kwargs:
+            template, store = _acquire_style_template(style_hash, style_template)
+            kwargs["template"] = template
+            self._acquired_style_hash = style_hash
+            self._acquired_template = template
+            self._acquired_store = store
+        try:
+            super().__init__(*args, **kwargs)
+        except Exception:
+            self._release_acquired_template()
+            raise
+
+    def _release_acquired_template(self) -> None:
+        if self._acquired_template is None:
+            return
+        template = self._acquired_template
+        style_hash = self._acquired_style_hash
+        store = self._acquired_store
+        self._acquired_template = None
+        self._acquired_style_hash = None
+        self._acquired_store = None
+        _release_style_template(style_hash, template, store)
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            self._release_acquired_template()
+
 
 @functools.lru_cache(maxsize=1024)
-def _read_css_file_cached(abs_path: str) -> Tuple[str, str]:
+def _read_css_file_cached(abs_path: str) -> Tuple[str, str, str]:
     css_content = Path(abs_path).read_text(encoding="utf-8")
-    css_hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
-    return css_content, css_hash
+    css_hash, template_str = _hash_and_build_style_template(css_content)
+    return css_content, css_hash, template_str
 
 
 @solara.component
@@ -51,7 +236,7 @@ def Style(value: Union[str, Path] = ""):
         when a Path argument is passed, the file will be watched for changes, and the CSS will be reloaded when
         the file changes. In production mode, the CSS will be inserted once, and not reloaded.
     """
-    css_content_reloaded, set_css_content_reloaded = solara.use_state(cast(Optional[str], None))
+    css_content_reloaded, set_css_content_reloaded = solara.use_state(cast(Optional[Tuple[Path, str]], None))
 
     def hot_reload():
         in_production = solara.server.settings.main.mode == "production"
@@ -61,7 +246,7 @@ def Style(value: Union[str, Path] = ""):
                 try:
                     async for _ in watchfiles.awatch(value):
                         print(value, "changed, reloading css")  # noqa
-                        set_css_content_reloaded(cast(Path, value).read_text(encoding="utf-8"))
+                        set_css_content_reloaded((value, cast(Path, value).read_text(encoding="utf-8")))
                 except RuntimeError:
                     pass  # swallow the RuntimeError: Already borrowed errors from watchfiles
                 except Exception:
@@ -75,56 +260,24 @@ def Style(value: Union[str, Path] = ""):
 
     solara.use_effect(hot_reload, [value])
 
-    uuid = solara.use_unique_key()
-    if css_content_reloaded is not None:
-        css_content = css_content_reloaded
-        hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
-    elif isinstance(value, Path) and solara._using_solara_server() and solara.server.settings.main.mode == "production":
-        css_content, hash = _read_css_file_cached(os.path.abspath(value))
+    cached_path_mode = isinstance(value, Path) and solara._using_solara_server() and solara.server.settings.main.mode == "production"
+    reloaded_text = css_content_reloaded[1] if css_content_reloaded is not None and css_content_reloaded[0] == value else None
+
+    if reloaded_text is not None:
+        css_content = reloaded_text
+        cached_template: Optional[Tuple[str, str]] = None
+    elif cached_path_mode:
+        css_content, cached_hash, cached_template_str = _read_css_file_cached(os.path.abspath(cast(Path, value)))
+        cached_template = (cached_hash, cached_template_str)
     else:
         css_content = value.read_text(encoding="utf-8") if isinstance(value, Path) else value
-        hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
-    # the key is unique for this component + value
-    # so that we create a new component if the value changes
-    # but we do not remove the css of a component with the same value
-    key = uuid + "-" + hash
-    marker = f"solara-style-{key}"
-    # ipyvue does not remove the css itself, so we need to do it manually
-    script = (
-        """
-<script>
-module.exports = {
-  destroyed() {
-    this.cleanup();
-  },
-  unmounted() {
-    this.cleanup();
-  },
-  methods: {
-    cleanup() {
-      document.querySelectorAll("style").forEach((style) => {
-        if (style.textContent.includes("%s")) {
-          style.remove();
-        }
-      });
-    },
-  },
-};
-</script>
-    """
-        % marker
+        cached_template = None
+
+    css_hash, template_str = solara.use_memo(
+        lambda: cached_template if cached_template is not None else _hash_and_build_style_template(css_content),
+        [css_content, cached_template is not None],
     )
 
-    template = f"""
-<template>
-    <span style="display: none">
-    </span>
-</template>
-{script}
-<style id="{key}">
-/* {marker} */
-{css_content}
-</style>
-    """
-    # using .key avoids reusing the template, which causes a flicker (due to ipyvue)
-    return v.VuetifyTemplate.element(template=template).key(key)
+    # Using .key(css_hash) ensures changing CSS mounts a fresh widget (no flicker),
+    # while keeping the template string deterministic and shared across identical Style instances.
+    return _StyleWidget.element(style_hash=css_hash, style_template=template_str).key(css_hash)
