@@ -29,6 +29,14 @@ code::before {
   min-height: unset;
 }
 
+#app > .v-application {
+  /* With Vue 3 the app is mounted inside div#app instead of replacing it. Since div#app has the
+     v-application class (display: flex), the Vuetify 3 v-app becomes a flex item with
+     min-width: auto, which lets wide content (e.g. a table in an overflow: hidden pane) widen
+     the whole page beyond the viewport. */
+  min-width: 0;
+}
+
 
 div.highlight pre code {
     /* box-shadow: 0 2px 1px -1px rgb(0 0 0 / 20%), 0 1px 1px 0 rgb(0 0 0 / 14%), 0 1px 3px 0 rgb(0 0 0 / 12%); */
