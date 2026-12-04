@@ -2259,3 +2259,190 @@ def test_auto_subscribe_root_covers_field():
     root.value = Bears(type="brown", count=2)
     assert on_change.call_count == 1
     manager.unsubscribe_all()
+
+
+def test_auto_subscribe_survives_replaced_thread_local_reactive_used(kernel_context):
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    x = Reactive(1)
+    y = Reactive(2)
+
+    with manager:
+        x.value
+        # Mimic callers like solara.website.components.notebook that swap thread_local.reactive_used
+        toestand.thread_local.reactive_used = set()
+        y.value
+
+    assert manager._runs == {}
+    assert _listener_count(x, kernel_context.id) == 1
+    assert _listener_count(y, kernel_context.id) == 1
+
+    # A subsequent run that drops y must be able to unsubscribe it cleanly.
+    with manager:
+        x.value
+    assert _listener_count(x, kernel_context.id) == 1
+    assert _listener_count(y, kernel_context.id) == 0
+
+    manager.unsubscribe_all()
+    assert _listener_count(x, kernel_context.id) == 0
+
+
+def test_auto_subscribe_exception_keeps_previous_subscriptions(kernel_context):
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    a = Reactive(1)
+    b = Reactive(2)
+
+    with manager:
+        a.value
+        b.value
+    assert _listener_count(a, kernel_context.id) == 1
+    assert _listener_count(b, kernel_context.id) == 1
+
+    # A run that fails before reading b must not drop b's subscription.
+    with pytest.raises(RuntimeError, match="boom"):
+        with manager:
+            a.value
+            raise RuntimeError("boom")
+
+    assert manager._runs == {}
+    assert _listener_count(a, kernel_context.id) == 1
+    assert _listener_count(b, kernel_context.id) == 1
+    b.value = 20
+    assert on_change.call_count == 1
+
+    manager.unsubscribe_all()
+    assert _listener_count(a, kernel_context.id) == 0
+    assert _listener_count(b, kernel_context.id) == 0
+
+
+def test_auto_subscribe_unsubscribe_all_prevents_concurrent_resubscribe(kernel_context):
+    entered_subscribe = threading.Event()
+    allow_subscribe_return = threading.Event()
+
+    class SlowSubscribeReactive(Reactive[int]):
+        def subscribe_change(self, listener, scope=None):
+            entered_subscribe.set()
+            assert allow_subscribe_return.wait(5)
+            return super().subscribe_change(listener, scope=scope)
+
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+    x = SlowSubscribeReactive(1)
+
+    def t_read():
+        with manager:
+            x.value
+
+    def t_close():
+        assert entered_subscribe.wait(5)
+        manager.unsubscribe_all()
+        allow_subscribe_return.set()
+
+    _run_in_threads(kernel_context, t_read=t_read, t_close=t_close)
+    assert manager.subscribed == {}
+    assert manager._runs == {}
+    assert manager.reactive_used is None
+    assert _listener_count(x, kernel_context.id) == 0
+
+
+def test_auto_subscribe_add_does_not_hold_lock_during_subscribe_change(kernel_context):
+    store_lock = threading.Lock()
+    t1_in_subscribe = threading.Event()
+    t2_holding_store_lock = threading.Event()
+
+    class LockingReactive(Reactive[int]):
+        def subscribe_change(self, listener, scope=None):
+            t1_in_subscribe.set()
+            assert t2_holding_store_lock.wait(5)
+            with store_lock:
+                return super().subscribe_change(listener, scope=scope)
+
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+    x = LockingReactive(1)
+    y = Reactive(2)
+
+    def t1():
+        with manager:
+            x.value
+
+    def t2():
+        assert t1_in_subscribe.wait(5)
+        with store_lock:
+            t2_holding_store_lock.set()
+            # Acquires manager._lock while holding store_lock; would deadlock if t1 held manager._lock
+            with manager:
+                y.value
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    manager.unsubscribe_all()
+    assert _listener_count(x, kernel_context.id) == 0
+    assert _listener_count(y, kernel_context.id) == 0
+
+
+def test_auto_subscribe_root_then_field_keeps_field_subscription(kernel_context):
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    root = Reactive(Bears(type="brown", count=1))
+    count = Ref(root.fields.count)
+
+    # Sequential: run 1 reads root, run 2 reads only the field.
+    with manager:
+        assert root.value.count == 1
+    assert list(manager.subscribed) == [root]
+
+    with manager:
+        assert count.value == 1
+    assert list(manager.subscribed) == [count]
+
+    root.value = Bears(type="brown", count=2)
+    assert on_change.call_count == 1
+
+    # Concurrent: t1 reads root and exits first; t2 reads only count and exits second.
+    t1_read_root = threading.Event()
+    t2_read_count = threading.Event()
+    t1_exited = threading.Event()
+
+    def t1():
+        with manager:
+            root.value
+            t1_read_root.set()
+            assert t2_read_count.wait(5)
+        t1_exited.set()
+
+    def t2():
+        assert t1_read_root.wait(5)
+        with manager:
+            count.value
+            t2_read_count.set()
+            assert t1_exited.wait(5)
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    assert list(manager.subscribed) == [count]
+    root.value = Bears(type="brown", count=3)
+    assert on_change.call_count == 2
+
+    manager.unsubscribe_all()
+    assert _listener_count(root, kernel_context.id) == 0
+
+
+def test_auto_subscribe_repeated_exceptions_do_not_leak_field_subscriptions(kernel_context):
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    fallback = Reactive(0)
+    root = Reactive(Bears(type="brown", count=1))
+
+    with manager:
+        fallback.value
+
+    for _ in range(4):
+        with pytest.raises(RuntimeError, match="retry"):
+            with manager:
+                Ref(root.fields.count).value
+                raise RuntimeError("retry")
+        # Keeps last successful dependency (fallback) plus only the current attempt's field ref.
+        assert _listener_count(fallback, kernel_context.id) == 1
+        assert _listener_count(root, kernel_context.id) == 1
+
+    manager.unsubscribe_all()
+    assert _listener_count(fallback, kernel_context.id) == 0
+    assert _listener_count(root, kernel_context.id) == 0

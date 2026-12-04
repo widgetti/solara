@@ -59,8 +59,16 @@ class ThreadLocal(threading.local):
     managed_subscribe: bool = False
 
     def __init__(self):
-        # what each running auto-subscribe context manager restores on exit, innermost last
-        self.auto_subscribe_stack: List[Tuple[Optional[Set["ValueBase"]], Optional[Callable[["ValueBase"], None]]]] = []
+        # Per-thread stack of active auto-subscribe entries, innermost last:
+        # (prev_reactive_used, prev_reactive_watch, manager, run_set)
+        self.auto_subscribe_stack: List[
+            Tuple[
+                Optional[Set["ValueBase"]],
+                Optional[Callable[["ValueBase"], None]],
+                "AutoSubscribeContextManagerBase",
+                Set["ValueBase"],
+            ]
+        ] = []
 
 
 thread_local = ThreadLocal()
@@ -1229,8 +1237,7 @@ class FieldItem(FieldBase):
 
 
 class AutoSubscribeContextManagerBase:
-    # a render loop might trigger a new render loop of a differtent render context
-    # so we want to save, and restore the current reactive_used
+    # Last run's reactive_used set, kept for inspection and tests (not used for tracking).
     reactive_used: Optional[Set[ValueBase]] = None
     subscribed: Dict[ValueBase, Callable]
     on_change: Callable[[], None]
@@ -1242,58 +1249,97 @@ class AutoSubscribeContextManagerBase:
         # threads at once. What a thread has to restore lives on that thread (see
         # ThreadLocal.auto_subscribe_stack), the rest is shared and guarded by this lock.
         self._lock = threading.Lock()
-        # the reactive_used set of each run in progress
-        self._runs: List[Set[ValueBase]] = []
+        # active runs keyed by id(run_set); mutated only under self._lock
+        self._runs: Dict[int, Set[ValueBase]] = {}
+        # dependencies of the last run that completed without raising; used to preserve
+        # recovery subscriptions on a failing run without accumulating stale failed runs
+        self._last_succeeded: Set[ValueBase] = set()
+        self._closed = False
 
     def unsubscribe_all(self):
         """Unsubscribe everything: the owner's end-of-life cleanup (unmount or kernel close)."""
         with self._lock:
+            self._closed = True
             subscribed = self.subscribed
             self.subscribed = {}
+            self._runs.clear()
+            self._last_succeeded = set()
+            self.reactive_used = None
         for unsubscribe in subscribed.values():
             unsubscribe()
 
     def add(self, reactive: ValueBase):
-        relevant_reactive = reactive
+        stack = thread_local.auto_subscribe_stack
+        run_set = stack[-1][3] if (stack and stack[-1][2] is self) else None
         with self._lock:
+            if self._closed:
+                return
+            if run_set is not None:
+                run_set.add(reactive)
             if isinstance(reactive, ValueSubField):
-                root = reactive._root
-                if root in self.subscribed:
-                    # we already subscribed to this reactive's root
+                if run_set is not None:
+                    if reactive._root in run_set:
+                        # this run already subscribed to this reactive's root
+                        return
+                elif reactive._root in self.subscribed:
+                    # direct add() outside a run: root is already subscribed
                     return
-                else:
-                    # we are subscribing to this reactive's root
-                    pass
+            if reactive in self.subscribed:
+                return
 
-            # TODO: we could see if we are the root of any of the subscribed fields,
-            # and remove that field.
-            if relevant_reactive not in self.subscribed:
-                with _managed_subscription():
-                    unsubscribe = relevant_reactive.subscribe_change(lambda *args: self.on_change())
-                self.subscribed[relevant_reactive] = unsubscribe
+        with _managed_subscription():
+            unsubscribe = reactive.subscribe_change(lambda *args: self.on_change())
+        discard = False
+        with self._lock:
+            if self._closed or reactive in self.subscribed:
+                discard = True
+            else:
+                self.subscribed[reactive] = unsubscribe
+        if discard:
+            unsubscribe()
 
     def __enter__(self):
-        thread_local.auto_subscribe_stack.append((thread_local.reactive_used, thread_local.reactive_watch))
+        run_set: Set[ValueBase] = set()
+        thread_local.auto_subscribe_stack.append((thread_local.reactive_used, thread_local.reactive_watch, self, run_set))
         thread_local.reactive_watch = self.add
         reactive_used: Set[ValueBase] = set()
-        self.reactive_used = thread_local.reactive_used = reactive_used
+        thread_local.reactive_used = reactive_used
         with self._lock:
-            self._runs.append(reactive_used)
+            if not self._closed:
+                self._runs[id(run_set)] = run_set
+                self.reactive_used = reactive_used
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        reactive_used = thread_local.reactive_used
-        assert reactive_used is not None
-        thread_local.reactive_used, thread_local.reactive_watch = thread_local.auto_subscribe_stack.pop()
+        prev_used, prev_watch, mgr, run_set = thread_local.auto_subscribe_stack.pop()
+        assert mgr is self
+        thread_local.reactive_used = prev_used
+        thread_local.reactive_watch = prev_watch
         with self._lock:
-            self._runs = [run for run in self._runs if run is not reactive_used]
+            self._runs.pop(id(run_set), None)
+            if self._closed:
+                return
             # what a run still in progress read so far may not be dropped, it would lose its
             # subscription. The last run to finish removes what it did not read itself.
-            still_used = reactive_used.union(*self._runs)
+            if exc_type is None:
+                self._last_succeeded = run_set
+                active_sets = (run_set, *self._runs.values())
+                still_used = run_set.union(*self._runs.values())
+            else:
+                # On a failing run, keep the last successful run's dependencies so changes can
+                # still trigger recovery, while pruning stale subscriptions from earlier failures.
+                active_sets = (run_set, self._last_succeeded, *self._runs.values())
+                still_used = run_set.union(self._last_succeeded, *self._runs.values())
             removed = [
                 reactive
                 for reactive in self.subscribed
-                # a subscription to the root also covers its fields
-                if reactive not in still_used or (isinstance(reactive, ValueSubField) and reactive._root in still_used)
+                # a subscription to the root also covers its fields, unless another active run
+                # read only the field and not the root
+                if reactive not in still_used
+                or (
+                    isinstance(reactive, ValueSubField)
+                    and reactive._root in still_used
+                    and not any(reactive in s and reactive._root not in s for s in active_sets)
+                )
             ]
             unsubscribes = [self.subscribed.pop(reactive) for reactive in removed]
         for unsubscribe in unsubscribes:
@@ -1398,7 +1444,6 @@ class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
 
             set_counter(lambda x: x + 1)
 
-        super().__enter__()
         self.on_change = force_update
 
         def on_close():
@@ -1408,6 +1453,7 @@ class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
             return cleanup
 
         solara.use_effect(on_close, [])
+        super().__enter__()
 
 
 class AutoSubscribeContextManager(AutoSubscribeContextManagerBase):
