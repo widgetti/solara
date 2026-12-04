@@ -1,8 +1,9 @@
 import asyncio
 import hashlib
 import logging
+import os
 from pathlib import Path
-from typing import Optional, Union, cast
+from typing import Dict, Optional, Tuple, Union, cast
 
 import ipyvuetify as v
 
@@ -15,6 +16,19 @@ import solara
 import solara.server.settings
 
 logger = logging.getLogger("solara.Style")
+
+_css_file_cache: Dict[str, Tuple[str, str]] = {}
+
+
+def _read_css_file_cached(path: Path) -> Tuple[str, str]:
+    abs_path = os.path.abspath(path)
+    cached = _css_file_cache.get(abs_path)
+    if cached is None:
+        css_content = path.read_text(encoding="utf-8")
+        css_hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
+        cached = (css_content, css_hash)
+        _css_file_cache[abs_path] = cached
+    return cached
 
 
 @solara.component
@@ -69,10 +83,12 @@ def Style(value: Union[str, Path] = ""):
     uuid = solara.use_unique_key()
     if css_content_reloaded is not None:
         css_content = css_content_reloaded
+        hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
+    elif isinstance(value, Path) and solara.server.settings.main.mode == "production":
+        css_content, hash = _read_css_file_cached(value)
     else:
         css_content = value.read_text(encoding="utf-8") if isinstance(value, Path) else value
-    # del value
-    hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
+        hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
     # the key is unique for this component + value
     # so that we create a new component if the value changes
     # but we do not remove the css of a component with the same value

@@ -1,3 +1,4 @@
+import inspect
 import logging
 import os
 import pdb
@@ -284,14 +285,79 @@ def _update_templates(path: Path):
                     widget.template = template_content
 
 
+_file_text_cache: Dict[str, str] = {}
+
+
+def _read_text_cached(abs_path: str) -> str:
+    content = _file_text_cache.get(abs_path)
+    if content is None:
+        with open(abs_path, encoding="utf-8") as f:
+            content = f.read()
+        _file_text_cache[abs_path] = content
+    return content
+
+
 def auto_watch_get_template(get_template):
-    """Wraps get_template and adds a file listener for automatic .vue file reloading"""
+    """Wraps get_template and adds a file listener for automatic .vue file reloading.
+
+    In production mode, reuses the per-kernel Template widget without re-reading
+    the file from disk or registering a watcher, and caches file contents across
+    kernels.
+    """
+    template_mod = sys.modules["ipyvue.Template"]
+    has_source_url = "source_url" in template_mod.Template.class_traits()
 
     def wrapper(abs_path):
+        if settings.main.mode == "production":
+            norm_path = os.path.normpath(abs_path)
+            template = template_mod.template_registry.get(norm_path)
+            if template is not None:
+                return template
+
+            template_text = _read_text_cached(os.path.abspath(norm_path))
+            kwargs: Dict[str, Any] = {"template": template_text}
+            if has_source_url:
+                kwargs["source_url"] = os.path.basename(norm_path)
+            template = template_mod.Template(**kwargs)
+            comm = template.comm
+            # Match ipyvue: a Template backed by DummyComm or a detached comm was never
+            # sent to a frontend widget manager, so don't cache it in template_registry.
+            if comm is not None and type(comm).__name__ != "DummyComm" and (not hasattr(comm, "kernel") or comm.kernel is not None):
+                template_mod.template_registry[norm_path] = template
+            return template
+
         template = get_template(abs_path)
         with kernel_context.without_context():
             reload.watch_file(abs_path, on_change=_update_templates)
         return template
+
+    return wrapper
+
+
+def cache_register_component_from_file(register_component_from_file):
+    """Wraps ipyvue's register_component_from_file to cache file reads in production."""
+    component_mod_vue = sys.modules["ipyvue.VueComponentRegistry"]
+    supports_source_url = "source_url" in inspect.signature(component_mod_vue.register_component_from_string).parameters
+
+    def wrapper(name, file_name, relative_to_file=None):
+        if settings.main.mode != "production":
+            return register_component_from_file(name, file_name, relative_to_file)
+
+        # for backward compatibility with previous argument arrangement
+        if name is None:
+            name = file_name
+            file_name = relative_to_file
+            relative_to_file = None
+
+        if relative_to_file:
+            file_name = os.path.join(os.path.dirname(relative_to_file), file_name)
+        abs_path = os.path.abspath(file_name)
+        content = _read_text_cached(abs_path)
+        component_mod_vue.vue_component_files[abs_path] = name
+        if supports_source_url:
+            component_mod_vue.register_component_from_string(name, content, source_url=os.path.basename(abs_path))
+        else:
+            component_mod_vue.register_component_from_string(name, content)
 
     return wrapper
 
@@ -568,6 +634,11 @@ def patch():
     component_mod_vue = sys.modules["ipyvue.VueComponentRegistry"]
     component_mod_vue.vue_component_registry = context_dict_user("vue_component_registry", component_mod_vue.vue_component_registry)  # type: ignore
     component_mod_vue.vue_component_files = context_dict_user("vue_component_files", component_mod_vue.vue_component_files)  # type: ignore
+    cached_register_component_from_file = cache_register_component_from_file(component_mod_vue.register_component_from_file)
+    component_mod_vue.register_component_from_file = cached_register_component_from_file  # type: ignore
+    template_mod.register_component_from_file = cached_register_component_from_file  # type: ignore
+    if "ipyvue" in sys.modules:
+        sys.modules["ipyvue"].register_component_from_file = cached_register_component_from_file  # type: ignore
 
     if ipywidget_version_major < 8:
         global_widgets_dict = ipywidgets.widget.Widget.widgets
