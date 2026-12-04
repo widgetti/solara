@@ -2750,3 +2750,616 @@ def test_valuebase_fire_releases_listener_snapshot_outside_lock(kernel_context, 
 
     assert finalized == 4
     assert _listener_count(store, kernel_context.id) == 0
+
+
+def _run_with_timeout(target, timeout=10.0):
+    """Run target in a daemon thread; fail instead of hanging the suite if it deadlocks."""
+    errors: List[BaseException] = []
+
+    def run():
+        try:
+            target()
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    assert not thread.is_alive(), "deadlock: target did not finish in time"
+    if errors:
+        raise errors[0]
+
+
+def test_valuebase_listeners_lock_allows_finalizer_reentry(kernel_context, monkeypatch):
+    """A finalizer can run on the thread that holds _listeners_lock and (un)subscribe on the same store."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    store = get_storage(Reactive(0))
+
+    def finalizer_while_locked():
+        with kernel_context:
+            with store._listeners_lock:
+                store.subscribe(lambda _v: None)()
+                store.subscribe_change(lambda _new, _old: None)()
+
+    _run_with_timeout(finalizer_while_locked)
+    assert _listener_count(store, kernel_context.id) == 0
+
+
+def test_valuebase_fire_compares_contexts_outside_listeners_lock(kernel_context, monkeypatch):
+    """Context.__eq__/__hash__ are Python code (a GC point that can run finalizers): fire() must not hold the lock there."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    store = get_storage(Reactive(0))
+    original_eq = toestand.Context.__eq__
+    original_hash = toestand.Context.__hash__
+    lock_free_checks: List[bool] = []
+
+    def lock_is_free() -> bool:
+        acquired: List[bool] = []
+
+        def probe():
+            ok = store._listeners_lock.acquire(timeout=2)
+            if ok:
+                store._listeners_lock.release()
+            acquired.append(ok)
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join()
+        return acquired == [True]
+
+    def checking_eq(self, other):
+        lock_free_checks.append(lock_is_free())
+        return original_eq(self, other)
+
+    def checking_hash(self):
+        lock_free_checks.append(lock_is_free())
+        return original_hash(self)
+
+    listener = unittest.mock.Mock()
+    listener2 = unittest.mock.Mock()
+    unsub = store.subscribe(listener)
+    unsub2 = store.subscribe_change(listener2)
+    monkeypatch.setattr(toestand.Context, "__eq__", checking_eq)
+    monkeypatch.setattr(toestand.Context, "__hash__", checking_hash)
+    _run_with_timeout(lambda: store.fire(1, 0))
+    monkeypatch.undo()
+    assert lock_free_checks and all(lock_free_checks)
+    listener.assert_called_once_with(1)
+    listener2.assert_called_once_with(1, 0)
+    unsub()
+    unsub2()
+
+
+def test_add_listener_entry_survives_finalizer_reentry():
+    """A finalizer may create the scope's set, or prune it from the dict, between our dict lookups."""
+    entry = toestand._ListenerEntry(lambda _v: None, None)
+    other = toestand._ListenerEntry(lambda _v: None, None)
+
+    class CreatesSetOnFirstGet(dict):
+        calls = 0
+
+        def get(self, key, default=None):
+            self.calls += 1
+            result = super().get(key, default)
+            if self.calls == 1:
+                # finalizer subscribes right after our lookup: setdefault must not overwrite its set
+                super().__setitem__(key, {other})
+            return result
+
+    listeners: Dict[str, Set] = CreatesSetOnFirstGet()
+    toestand._add_listener_entry(listeners, "k", entry)
+    assert dict.get(listeners, "k") == {entry, other}
+
+    class PrunesSetOnFirstGet(dict):
+        calls = 0
+
+        def get(self, key, default=None):
+            self.calls += 1
+            result = super().get(key, default)
+            if self.calls == 1:
+                # finalizer unsubscribes the last entry and prunes the set we just looked up
+                super().pop(key)
+            return result
+
+    listeners = PrunesSetOnFirstGet(k=set())
+    toestand._add_listener_entry(listeners, "k", entry)
+    assert dict.get(listeners, "k") == {entry}
+
+
+def test_valuebase_gc_finalizer_unsubscribe_during_fire_does_not_deadlock(kernel_context, monkeypatch):
+    """Cyclic garbage whose __del__ unsubscribes, collected at arbitrary points while another thread fires."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    store = Reactive(0)
+
+    class Watcher:
+        def __init__(self):
+            self.unsub = store.subscribe(lambda _v: None)
+            self.cycle = self  # only the cyclic GC frees it
+
+        def __del__(self):
+            self.unsub()
+
+    stop = threading.Event()
+    errors: List[BaseException] = []
+
+    def guard(target):
+        def run():
+            try:
+                with kernel_context:
+                    target()
+            except BaseException as error:
+                errors.append(error)
+
+        return run
+
+    def firer():
+        unsubs = [store.subscribe(lambda _v: None) for _ in range(100)]
+        i = 0
+        while not stop.is_set():
+            i += 1
+            store.value = i
+        for unsub in unsubs:
+            unsub()
+
+    def garbage_maker():
+        while not stop.is_set():
+            Watcher()
+
+    threshold = gc.get_threshold()
+    gc.set_threshold(50)
+    threads = [threading.Thread(target=guard(f), daemon=True) for f in (firer, garbage_maker)]
+    try:
+        for thread in threads:
+            thread.start()
+        deadline = time.monotonic() + 0.4
+        while time.monotonic() < deadline:
+            # a deadlocked thread holds the store's lock forever: this probe would block too
+            def probe():
+                with kernel_context:
+                    store.subscribe(lambda _v: None)()
+
+            _run_with_timeout(probe, timeout=5)
+            time.sleep(0.05)
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(5)
+        gc.set_threshold(*threshold)
+    assert not any(thread.is_alive() for thread in threads)
+    assert not errors, errors
+    gc.collect()
+    assert _listener_count(store, kernel_context.id) == 0
+
+
+def test_auto_subscribe_finalizer_unsubscribe_all_during_exit(kernel_context, monkeypatch):
+    """A finalizer that closes the manager on the thread that runs __exit__ must not deadlock or raise."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+    x = Reactive(1)
+    fake_unsubscribe = unittest.mock.Mock()
+
+    class ClosesManagerOnHash:
+        armed = False
+
+        def __hash__(self):
+            if self.armed:
+                self.armed = False
+                manager.unsubscribe_all()  # e.g. __del__ of the owner, run by the GC mid-comprehension
+            return id(self)
+
+    fake = ClosesManagerOnHash()
+
+    def run():
+        with kernel_context:
+            with manager:
+                x.value
+            manager.subscribed[cast(toestand.ValueBase, fake)] = fake_unsubscribe
+            fake.armed = True
+            with manager:
+                pass  # reads nothing: __exit__ hashes fake while computing what to drop
+
+    _run_with_timeout(run)
+    assert manager._closed
+    assert manager.subscribed == {}
+    fake_unsubscribe.assert_called_once_with()
+    assert _listener_count(x, kernel_context.id) == 0
+
+
+def test_auto_subscribe_older_run_exiting_last_keeps_newer_run_dependencies(kernel_context, monkeypatch):
+    """A run that started before the newest completed run read outdated dependencies and must not prune the newer ones."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    x = Reactive(1)
+    y = Reactive(2)
+    t1_read = threading.Event()
+    t2_exited = threading.Event()
+
+    def t1():
+        with manager:
+            x.value  # the old branch
+            t1_read.set()
+            assert t2_exited.wait(5)
+
+    def t2():
+        assert t1_read.wait(5)
+        with manager:
+            y.value  # the new branch, this run starts later but exits first
+        t2_exited.set()
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    assert _listener_count(y, kernel_context.id) == 1
+    y.value = 3
+    assert on_change.call_count == 1
+    # the outdated dependency stays until a newer run completes
+    assert _listener_count(x, kernel_context.id) == 1
+
+    with manager:
+        y.value
+    assert _listener_count(x, kernel_context.id) == 0
+    assert _listener_count(y, kernel_context.id) == 1
+    manager.unsubscribe_all()
+    assert _listener_count(y, kernel_context.id) == 0
+
+
+def test_auto_subscribe_older_run_exiting_last_keeps_newer_field_subscription(kernel_context, monkeypatch):
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    root = Reactive(Bears(type="brown", count=1))
+    count = Ref(root.fields.count)
+    t1_read = threading.Event()
+    t2_exited = threading.Event()
+
+    def t1():
+        with manager:
+            root.value
+            t1_read.set()
+            assert t2_exited.wait(5)
+
+    def t2():
+        assert t1_read.wait(5)
+        with manager:
+            count.value
+        t2_exited.set()
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    assert count in manager.subscribed
+    root.value = Bears(type="brown", count=2)
+    assert on_change.call_count >= 1
+    manager.unsubscribe_all()
+    assert _listener_count(root, kernel_context.id) == 0
+
+
+def test_auto_subscribe_reentrant_run_keeps_outer_and_inner_dependencies(kernel_context, monkeypatch):
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+    a, b, c = Reactive(1), Reactive(2), Reactive(3)
+    with manager:
+        a.value
+        with manager:
+            b.value
+        c.value
+    assert set(manager.subscribed) == {a, b, c}
+    manager.unsubscribe_all()
+    assert manager.subscribed == {}
+
+
+def test_computed_older_overlapping_run_does_not_drop_newer_dependency(kernel_context, monkeypatch):
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    flag, x, y = Reactive(True), Reactive(0), Reactive(0)
+    in_f, release = threading.Event(), threading.Event()
+
+    @solara.lab.computed
+    def c():
+        if flag.value:
+            value = ("x", x.value)
+            if threading.current_thread().name == "slow":
+                in_f.set()
+                release.wait(5)
+            return value
+        return ("y", y.value)
+
+    assert c.value == ("x", 0)
+
+    def slow():
+        x.value = 1  # recompute 1 reads flag=True and x, blocks inside c
+
+    def fast():
+        assert in_f.wait(5)
+        flag.value = False  # recompute 2 reads flag=False and y, exits first
+        release.set()
+
+    _run_in_threads(kernel_context, slow=slow, fast=fast)
+    y.value = 42
+    assert c.value == ("y", 42)
+
+
+def test_auto_subscribe_exit_revalidates_after_finalizer_reentrant_recompute(kernel_context, monkeypatch):
+    """A finalizer that recomputes the Computed while __exit__ computes what to drop must not make it drop the new dependency."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    flag, x, y = Reactive(False), Reactive(0), Reactive(0)
+
+    @solara.lab.computed
+    def c():
+        if flag.value:
+            return ("x", x.value)
+        return ("y", y.value)
+
+    class SwitchesBranchOnHash:
+        armed = False
+
+        def __hash__(self):
+            if self.armed:
+                self.armed = False
+                flag.value = False  # e.g. __del__ run by the GC: recomputes c, which reads y again
+            return id(self)
+
+    fake = SwitchesBranchOnHash()
+    fake_unsubscribe = unittest.mock.Mock()
+
+    def run():
+        with kernel_context:
+            assert c.value == ("y", 0)
+            manager = cast(toestand.Computed, c)._auto_subscriber.value
+            assert set(manager.subscribed) == {flag, y}
+            # fake first: __exit__ hashes it before it gets to y
+            manager.subscribed = {cast(toestand.ValueBase, fake): fake_unsubscribe, **manager.subscribed}
+            fake.armed = True
+            # this recompute reads flag=True and x, and would drop y; while it computes that, the
+            # finalizer runs a newer recompute that reads y again
+            flag.value = True
+            assert y in manager.subscribed
+            assert x not in manager.subscribed
+            y.value = 42
+            assert c.value == ("y", 42)
+
+    _run_with_timeout(run)
+    fake_unsubscribe.assert_called_once_with()
+    assert _listener_count(y, kernel_context.id) == 1
+    assert _listener_count(x, kernel_context.id) == 0
+
+
+def test_auto_subscribe_add_rechecks_closed_after_reentrant_unsubscribe_all(kernel_context, monkeypatch):
+    """A finalizer that closes the manager while add() inserts must not leave an orphaned subscription."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+
+    class ClosesManagerOnHash(Reactive):
+        armed = False
+
+        def subscribe_change(self, listener, scope=None):
+            unsubscribe = super().subscribe_change(listener)
+            self.armed = True  # the next hash is in add()'s second locked block
+            return unsubscribe
+
+        def __hash__(self) -> int:  # type: ignore[override]
+            if self.armed:
+                self.armed = False
+                manager.unsubscribe_all()  # e.g. __del__ of the owner, run by the GC
+            return id(self)
+
+    store = ClosesManagerOnHash(1)
+
+    def run():
+        with kernel_context:
+            manager.add(store)
+
+    _run_with_timeout(run)
+    assert manager._closed
+    assert manager.subscribed == {}
+    assert _listener_count(store, kernel_context.id) == 0
+
+
+def test_auto_subscribe_older_success_keeps_newer_failed_run_dependencies(kernel_context, monkeypatch):
+    """An older run that succeeds after a newer run raised must not prune what the newer run read."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    x, y, z = Reactive(1), Reactive(2), Reactive(3)
+    t1_read = threading.Event()
+    t2_exited = threading.Event()
+
+    def t1():
+        with manager:
+            x.value  # seq 1, outdated
+            t1_read.set()
+            assert t2_exited.wait(5)
+
+    def t2():
+        assert t1_read.wait(5)
+        with pytest.raises(ValueError):
+            with manager:
+                y.value  # seq 2, newer, raises
+                raise ValueError("boom")
+        t2_exited.set()
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    assert y in manager.subscribed
+    assert _listener_count(y, kernel_context.id) == 1
+    y.value = 20
+    assert on_change.call_count == 1
+
+    with manager:
+        z.value  # seq 3 succeeds and is newer than the failed run
+    assert set(manager.subscribed) == {z}
+    assert _listener_count(x, kernel_context.id) == 0
+    assert _listener_count(y, kernel_context.id) == 0
+    manager.unsubscribe_all()
+    assert _listener_count(z, kernel_context.id) == 0
+
+
+def test_auto_subscribe_exit_revalidates_during_pop_reentry(kernel_context, monkeypatch):
+    """A finalizer that recomputes the Computed while __exit__ pops what to drop must not make it drop the new dependency."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    flag, x, y = Reactive(False), Reactive(0), Reactive(0)
+
+    @solara.lab.computed
+    def c():
+        if flag.value:
+            return ("x", x.value)
+        return ("y", y.value)
+
+    class SwitchesBranchOnSecondHash(Reactive):
+        hashes_until_fire = 0
+
+        def __hash__(self) -> int:  # type: ignore[override]
+            if self.hashes_until_fire:
+                self.hashes_until_fire -= 1
+                if not self.hashes_until_fire:
+                    flag.value = False  # e.g. __del__ run by the GC: recomputes c, which reads y again
+            return id(self)
+
+    fake = SwitchesBranchOnSecondHash(0)
+    fake_unsubscribe = unittest.mock.Mock()
+
+    def run():
+        with kernel_context:
+            assert c.value == ("y", 0)
+            manager = cast(toestand.Computed, c)._auto_subscriber.value
+            assert set(manager.subscribed) == {flag, y}
+            # fake first: __exit__ pops it before it gets to y
+            manager.subscribed = {cast(toestand.ValueBase, fake): fake_unsubscribe, **manager.subscribed}
+            # the first hash computes what to drop, the second pops it
+            fake.hashes_until_fire = 2
+            # this recompute reads flag=True and x, and would drop y; while it pops, the finalizer
+            # runs a newer recompute that reads y again
+            flag.value = True
+            assert fake.hashes_until_fire == 0
+            assert y in manager.subscribed
+            assert x not in manager.subscribed
+            y.value = 42
+            assert c.value == ("y", 42)
+
+    _run_with_timeout(run)
+    fake_unsubscribe.assert_called_once_with()
+    assert _listener_count(y, kernel_context.id) == 1
+    assert _listener_count(x, kernel_context.id) == 0
+
+
+def test_auto_subscribe_add_existing_bumps_version_for_suspended_exit(kernel_context, monkeypatch):
+    """A finalizer that reads an already subscribed reactive through the outer run while a nested run exits must keep it."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    x, y = Reactive(1), Reactive(2)
+
+    class ReadsYOnHash:
+        armed = False
+
+        def __hash__(self):
+            if self.armed:
+                self.armed = False
+                y.value  # e.g. __del__ run by the GC, the outer run is the active one again
+            return id(self)
+
+    fake = ReadsYOnHash()
+    fake_unsubscribe = unittest.mock.Mock()
+
+    def run():
+        with kernel_context:
+            with manager:
+                y.value
+            assert set(manager.subscribed) == {y}
+            with manager:
+                x.value
+                manager.subscribed = {cast(toestand.ValueBase, fake): fake_unsubscribe, **manager.subscribed}
+                fake.armed = True
+                with manager:
+                    pass  # reads nothing: __exit__ hashes fake while computing what to drop
+                assert not fake.armed
+                assert y in manager.subscribed
+            assert set(manager.subscribed) == {x, y}
+
+    _run_with_timeout(run)
+    fake_unsubscribe.assert_called_once_with()
+    assert _listener_count(y, kernel_context.id) == 1
+    y.value = 3
+    assert on_change.call_count == 1
+    manager.unsubscribe_all()
+    assert _listener_count(x, kernel_context.id) == 0
+    assert _listener_count(y, kernel_context.id) == 0
+
+
+@pytest.mark.parametrize("fire_on_hash", [1, 2])
+def test_auto_subscribe_add_reentrant_insert_does_not_overwrite_cleanup(kernel_context, monkeypatch, fire_on_hash):
+    """A finalizer that subscribes the same reactive while add() inserts it must not get its cleanup overwritten."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+
+    class AddsItselfOnHash(Reactive):
+        hashes_until_fire = 0
+        fired = False
+
+        def subscribe_change(self, listener, scope=None):
+            unsubscribe = super().subscribe_change(listener)
+            if not self.fired:
+                # count the hashes in add()'s second locked block, where it inserts the cleanup
+                self.hashes_until_fire = fire_on_hash
+            return unsubscribe
+
+        def __hash__(self) -> int:  # type: ignore[override]
+            if self.hashes_until_fire:
+                self.hashes_until_fire -= 1
+                if not self.hashes_until_fire:
+                    self.fired = True
+                    manager.add(self)  # e.g. __del__ run by the GC, subscribes the same reactive
+            return id(self)
+
+    store = AddsItselfOnHash(1)
+
+    def run():
+        with kernel_context:
+            manager.add(store)
+
+    _run_with_timeout(run)
+    assert list(manager.subscribed) == [store]
+    assert _listener_count(store, kernel_context.id) == 1
+    manager.unsubscribe_all()
+    assert _listener_count(store, kernel_context.id) == 0
+
+
+def test_auto_subscribe_exit_releases_old_last_succeeded_outside_lock(kernel_context, monkeypatch):
+    """Replacing _last_succeeded in __exit__ must not run __del__ before pruning validates commit_version."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    root = Reactive(Bears(type="brown", count=1))
+    x = Reactive(0)
+    y = Reactive(0)
+    finalized = False
+
+    class FinalizingField(toestand.ReactiveField):
+        def __del__(self):
+            nonlocal finalized
+            finalized = True
+            # Starts a newer run reading y; if this ran while _last_succeeded was replaced
+            # under the lock (before commit_version), the outer exit would prune y.
+            with manager:
+                y.value
+
+    def run_initial():
+        field = FinalizingField(cast(toestand.FieldBase, root.fields.count))
+        with manager:
+            field.value
+            root.value
+            y.value
+
+    def run():
+        with kernel_context:
+            run_initial()
+            # Run 2 reads only x; replacing _last_succeeded must keep the old set alive until
+            # after _lock is released, so FinalizingField.__del__ runs after Run 2's pruning.
+            with manager:
+                x.value
+            gc.collect()
+            assert finalized
+            assert y in manager.subscribed
+            y.value = 10
+            assert on_change.call_count == 1
+            manager.unsubscribe_all()
+
+    _run_with_timeout(run)
+    assert _listener_count(y, kernel_context.id) == 0
+    assert _listener_count(x, kernel_context.id) == 0
+    assert _listener_count(root, kernel_context.id) == 0
