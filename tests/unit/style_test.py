@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import ipyvue
@@ -52,6 +53,10 @@ def test_style_shares_template_model_within_kernel_and_isolates_across_kernels()
             t1_b = col1.children[1].template
             assert t1_a is t1_b
             assert t1_a.comm is not None
+            # Must be registered in ipyvue.Template.template_registry so reacton >= 1.10.3
+            # recognizes it as shared and does not close it as an orphan on unmount.
+            template_mod = sys.modules["ipyvue.Template"]
+            assert any(t is t1_a for t in template_mod.template_registry.values())
             rc1.close()
 
         with ctx2:
@@ -183,7 +188,8 @@ def test_style_discarded_render_does_not_allocate_templates():
         with ctx:
             box, rc = solara.render(DiscardedRender(), handle_error=False)
             # Only the final committed step (5) should have allocated a Template widget
-            assert len(ctx.user_dicts["solara_style_templates"]) == 1
+            style_keys = [k for k in ctx.templates if k.startswith("solara-style://")]
+            assert len(style_keys) == 1
             assert box.children[0].template.comm is not None
             rc.close()
     finally:

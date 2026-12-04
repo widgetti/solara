@@ -25,13 +25,14 @@ logger = logging.getLogger("solara.Style")
 
 _MAX_IDLE_STYLE_TEMPLATES = 128
 _HAS_SOURCE_URL = "source_url" in ipyvue.Template.class_traits()
+_STYLE_REGISTRY_PREFIX = "solara-style://"
 
-_StyleStore = Tuple[Dict[str, ipyvue.Template], Dict[str, int], "OrderedDict[str, None]"]
+_StyleStore = Tuple[Any, Dict[str, int], "OrderedDict[str, None]"]
 
-# Fallback per-process store when running outside a Solara server kernel context
-# (e.g. Jupyter notebooks). Inside Solara server, each kernel gets its own isolated
-# store in VirtualKernelContext.user_dicts.
-_global_style_templates: Dict[str, ipyvue.Template] = {}
+# Fallback per-process tracking when running outside a Solara server kernel context
+# (e.g. Jupyter notebooks). Shared Template widgets themselves live in
+# ipyvue.Template.template_registry (which Solara patches to context.templates per kernel)
+# so reacton >= 1.10.3 recognizes them as shared and never closes them as orphans.
 _global_style_active_counts: Dict[str, int] = {}
 _global_style_idle_hashes: "OrderedDict[str, None]" = OrderedDict()
 
@@ -103,18 +104,19 @@ def _get_style_template_store() -> _StyleStore:
     kc = sys.modules.get("solara.server.kernel_context")
     if kc is not None and kc.has_current_context():
         context = kc.get_current_context()
-        cache = context.user_dicts.setdefault("solara_style_templates", {})
         active_counts = context.user_dicts.setdefault("solara_style_active_counts", {})
         idle_hashes = context.user_dicts.setdefault("solara_style_idle_hashes", OrderedDict())
-        return cache, active_counts, idle_hashes
-    return _global_style_templates, _global_style_active_counts, _global_style_idle_hashes
+        return context.templates, active_counts, idle_hashes
+    template_mod = sys.modules["ipyvue.Template"]
+    return template_mod.template_registry, _global_style_active_counts, _global_style_idle_hashes
 
 
 def _acquire_style_template(css_hash: str, template_str: str) -> Tuple[ipyvue.Template, Optional[_StyleStore]]:
     store = _get_style_template_store()
-    cache, active_counts, idle_hashes = store
+    registry, active_counts, idle_hashes = store
+    registry_key = _STYLE_REGISTRY_PREFIX + css_hash
     idle_hashes.pop(css_hash, None)
-    template = cache.get(css_hash)
+    template = registry.get(registry_key)
     if template is not None and template.comm is not None:
         active_counts[css_hash] = active_counts.get(css_hash, 0) + 1
         return template, store
@@ -124,7 +126,7 @@ def _acquire_style_template(css_hash: str, template_str: str) -> Tuple[ipyvue.Te
         kwargs["source_url"] = f"solara-style-{css_hash[:12]}.vue"
     template = ipyvue.Template(**kwargs)
     if _is_cacheable_comm(template.comm):
-        cache[css_hash] = template
+        registry[registry_key] = template
         active_counts[css_hash] = active_counts.get(css_hash, 0) + 1
         return template, store
     return template, None
@@ -136,14 +138,15 @@ def _release_style_template(css_hash: Optional[str], template: ipyvue.Template, 
             template.close()
         return
 
-    cache, active_counts, idle_hashes = store
+    registry, active_counts, idle_hashes = store
+    registry_key = _STYLE_REGISTRY_PREFIX + css_hash
     remaining = active_counts.get(css_hash, 0) - 1
     if remaining > 0:
         active_counts[css_hash] = remaining
         return
 
     active_counts.pop(css_hash, None)
-    if cache.get(css_hash) is template:
+    if registry.get(registry_key) is template:
         idle_hashes[css_hash] = None
         idle_hashes.move_to_end(css_hash)
         max_idle = max(0, _MAX_IDLE_STYLE_TEMPLATES)
@@ -151,7 +154,7 @@ def _release_style_template(css_hash: Optional[str], template: ipyvue.Template, 
             evict_hash, _ = idle_hashes.popitem(last=False)
             if active_counts.get(evict_hash, 0) > 0:
                 continue
-            evicted = cache.pop(evict_hash, None)
+            evicted = registry.pop(_STYLE_REGISTRY_PREFIX + evict_hash, None)
             if evicted is not None and evicted.comm is not None:
                 evicted.close()
     elif template.comm is not None:
