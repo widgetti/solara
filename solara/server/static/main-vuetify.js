@@ -186,7 +186,12 @@ async function solaraInit(mountId, appName) {
     // Keep in sync with SESSION_LOST_CLOSE_CODE in solara/server/kernel_context.py.
     const SESSION_LOST_CLOSE_CODE = 4001;
     let sessionLost = false;
+    // monotonic counter for view mounts; incremented on teardown/rebuild/give-up and each new
+    // solaraMount so a slow create_view() from an earlier generation never overwrites a newer
+    // mount slot or loader state
+    let mountGeneration = 0;
     function onSessionLost() {
+        mountGeneration++;
         // like fallbackToDialog, but without shutdownKernel: the kernel is disposed already
         app.$data.remounting = false;
         // a pinned ?kernelid= page can lose its session on the first connect, before solaraMount:
@@ -325,6 +330,7 @@ async function solaraInit(mountId, appName) {
     }
 
     async function fallbackToDialog() {
+        mountGeneration++;
         // the GIVE-UP verdict (recovery disabled, bundle changed, bailout, popout, consistent
         // probe failure, or a failed rebuild). shutdownKernel lives ONLY here, and this is only
         // ever called by the latest live cycle (see the state machine comment).
@@ -458,6 +464,7 @@ async function solaraInit(mountId, appName) {
         // the view is going away NOW: if this rebuild never completes (socket drop mid-way,
         // lost run() reply), the next cycle sees viewMounted == false and REPAIRs (invariant 2)
         viewMounted = false;
+        mountGeneration++;
         try {
             // work with OUR generation's manager from here on (never re-read the shared
             // binding after an await: a newer cycle's rebuild may have replaced it)
@@ -479,10 +486,8 @@ async function solaraInit(mountId, appName) {
                 // abort quietly; the next cycle detects viewMounted == false and repairs
                 return;
             }
-            await solaraMount(manager, mountId, modelId);
-            if (superseded()) {
-                return;
-            }
+            const mountGen = ++mountGeneration;
+            await solaraMount(manager, mountId, modelId, () => mountGen !== mountGeneration);
             viewMounted = true;
             solara.debug.remountCount++;
         } catch (e) {
@@ -666,32 +671,50 @@ async function solaraInit(mountId, appName) {
     } else {
         widgetModelId = await widgetManager.run(appName, {path, dark: inDarkMode(), themes: widgetThemes()});
     }
-    await solaraMount(widgetManager, mountId, widgetModelId);
+    const mountGen = ++mountGeneration;
+    await solaraMount(widgetManager, mountId, widgetModelId, () => mountGen !== mountGeneration);
     viewMounted = true;
     skipReconnectedCheck = false;
     solara.renderKatex();
 }
 
-async function solaraMount(widgetManager, mountId, modelId) {
+async function solaraMount(widgetManager, mountId, modelId, isStale = () => false) {
     console.log(`will mount widget with id ${modelId} at mount id ${mountId}`)
 
     async function init() {
-        await Promise.all(Object.values(widgetManager._models).map(async (modelPromise) => {
+        if (isStale()) {
+            return;
+        }
+        await Promise.allSettled(Object.values(widgetManager._models).map(async (modelPromise) => {
             const model = await modelPromise;
             if (model.model_id == modelId) {
+                if (isStale()) {
+                    return;
+                }
                 const view = await widgetManager.create_view(model);
+                if (isStale()) {
+                    if (view && typeof view.remove === 'function') {
+                        try {
+                            view.remove();
+                        } catch (e) {
+                            console.warn('solara mount: stale view.remove() failed', e);
+                        }
+                    }
+                    return;
+                }
                 provideWidget(mountId, view);
             }
         }));
+        if (isStale()) {
+            return;
+        }
         app.$data.loadingPercentage = 0;
         app.$data.loading_text = 'Done';
         app.$data.loading = false;
     }
     if (document.readyState !== 'loading') {
-        await init();
+        init();
     } else {
-        await new Promise((resolve, reject) => {
-            document.addEventListener('DOMContentLoaded', () => init().then(resolve, reject), { once: true });
-        });
+        document.addEventListener('DOMContentLoaded', init, { once: true });
     }
 }

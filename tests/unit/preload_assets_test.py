@@ -1,8 +1,6 @@
 import re
 from pathlib import Path
 
-import pytest
-
 import solara.server.app
 from solara.server import server
 from solara.server.app import AppScript
@@ -42,7 +40,9 @@ def test_html_preloads_vue_and_vuetify_nodeps_with_matching_hashes(no_kernel_con
     assert vue_tag in head
     assert vuetify_tag in head
     # Must not carry crossorigin, since RequireJS loads <script> without crossorigin
-    assert "crossorigin" not in vue_tag
+    preload_tags = re.findall(r'<link[^>]+rel="preload"[^>]*>', head)
+    assert len(preload_tags) == 2
+    assert all("crossorigin" not in tag for tag in preload_tags)
     assert "other/nodeps.js" not in head
 
 
@@ -71,20 +71,11 @@ def test_html_omits_nodeps_preload_when_nbextensions_disabled(no_kernel_context,
     assert "jupyter-vuetify/nodeps.js" not in head
 
 
-def test_html_fetches_theme_css_before_vuetify_bundle(no_kernel_context, tmp_path: Path, monkeypatch):
+def test_html_fetches_theme_css_after_theme_js_and_before_vuetify_bundle(no_kernel_context, tmp_path: Path, monkeypatch):
     html = _render_root(tmp_path, monkeypatch)
 
+    theme_js_idx = html.index("/static/assets/theme.js")
     theme_fetch_idx = html.index("changeThemeCSS(inDarkMode()")
     vuetify_bundle_match = re.search(r"<script src=\"[^\"]*solara-vuetify-app\d+", html)
     assert vuetify_bundle_match is not None
-    assert theme_fetch_idx < vuetify_bundle_match.start()
-
-
-@pytest.mark.parametrize("is_vue3", [False, True])
-def test_html_fonts_css_has_low_fetchpriority(no_kernel_context, tmp_path: Path, monkeypatch, is_vue3: bool):
-    monkeypatch.setattr(server, "vue3", is_vue3)
-    html = _render_root(tmp_path, monkeypatch)
-
-    fonts_match = re.search(r"<link[^>]+fonts\.css[^>]*>", html)
-    assert fonts_match is not None
-    assert 'fetchpriority="low"' in fonts_match.group(0)
+    assert theme_js_idx < theme_fetch_idx < vuetify_bundle_match.start()

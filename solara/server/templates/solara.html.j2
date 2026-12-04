@@ -13,6 +13,7 @@
     {# start fetching ES modules (ipyvue.define_module) while the kernel starts #}
     <link rel="modulepreload" href="{{ url }}" />
     {% endfor -%}
+    {# Keep preload URLs and query hashes in sync with requirejs.config (map + urlArgs) below #}
     {% if 'jupyter-vue/extension' in resources.nbextensions -%}
     <link rel="preload" as="script" href="{{jupyter_root_path.rstrip('/')}}/nbextensions/jupyter-vue/nodeps.js{% if resources.nbextensions_hashes.get('jupyter-vue/extension') %}?{{ resources.nbextensions_hashes['jupyter-vue/extension'] }}{% endif %}" />
     {% endif -%}
@@ -248,19 +249,25 @@
             appContainer.classList.remove('theme--dark');
             appContainer.classList.add('theme--light');
         }
-        // Start fetching the active theme CSS before the blocking solara-vuetify-app bundle.
-        // Versioned with the content hash so the server can mark them immutable.
-        const themeCssUrls = {{ {"light": resources.versioned_asset_url("/static/assets/theme-light.css"), "dark": resources.versioned_asset_url("/static/assets/theme-dark.css")} | tojson | safe }};
-        async function changeThemeCSS(theme) {
-            let css = await fetch(themeCssUrls[theme]).then(r => r.text());
-            document.getElementById('jupyter-theme-css').innerHTML = css;
-        }
-        changeThemeCSS(inDarkMode() ? 'dark' : 'light');
     </script>
     {% block after_pre_rendered_html %}{% endblock %}
     {{ resources.include_js("/static/assets/theme.js") }}
+    <script>
+        // Start fetching the active theme CSS after theme hooks/overrides, but before the blocking
+        // solara-vuetify-app bundle. Versioned with the content hash so the server can mark them immutable.
+        const themeCssUrls = {{ {"light": resources.versioned_asset_url("/static/assets/theme-light.css"), "dark": resources.versioned_asset_url("/static/assets/theme-dark.css")} | tojson | safe }};
+        let themeCssRequestId = 0;
+        async function changeThemeCSS(theme) {
+            const requestId = ++themeCssRequestId;
+            let css = await fetch(themeCssUrls[theme]).then(r => r.text());
+            if (requestId === themeCssRequestId) {
+                document.getElementById('jupyter-theme-css').innerHTML = css;
+            }
+        }
+        changeThemeCSS(inDarkMode() ? 'dark' : 'light');
+    </script>
     {% if vue3 == True %}
-        <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/fonts.css" rel="stylesheet" fetchpriority="low"></link>
+        <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/fonts.css" rel="stylesheet"></link>
         {% if production %}
         <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/solara-vuetify-app{{ipywidget_major_version}}.min.js"></script>
         {% else %}
@@ -510,7 +517,8 @@
             {% endif -%}
                     },
                 },
-                // Add cache busting to the urlArgs to ensure latest versions of nbextensions are loaded
+                // Add cache busting to the urlArgs to ensure latest versions of nbextensions are loaded.
+                // Keep URL shape and hash selection in sync with the <link rel="preload" as="script"> tags in <head>.
                 urlArgs: function (id, url) {
                     // An extension's hash covers the folder it owns (see nbextension_hash), so every
                     // file in that folder (extension.js, nodeps.js, index.js, ...) is versioned by it,
