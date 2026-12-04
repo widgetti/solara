@@ -232,6 +232,14 @@ class Server(BaseSettings):
     # Requires uvicorn's websockets implementation; falls back to the default
     # path (with a log message) when unavailable. See starlette.py.
     sync_ws_write: bool = False
+    # serve file-backed ipyvue Template, VueComponent, and solara.Style(Path)
+    # sources over HTTP at /_solara/vue-template/<sha>.vue with immutable caching
+    # instead of sending them inline over the WebSocket on every page load
+    # (SOLARA_SERVER_VUE_TEMPLATES_HTTP). Dynamic/inline strings stay on the comm.
+    # Multi-worker or multi-replica deployments should use sticky HTTP routing to
+    # the kernel's worker (404s fall back automatically over the widget comm).
+    # Requires ipyvue with template_url support.
+    vue_templates_http: bool = False
 
     class Config:
         env_prefix = "solara_server_"
