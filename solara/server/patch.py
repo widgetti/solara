@@ -1,3 +1,4 @@
+import functools
 import inspect
 import logging
 import os
@@ -285,16 +286,10 @@ def _update_templates(path: Path):
                     widget.template = template_content
 
 
-_file_text_cache: Dict[str, str] = {}
-
-
+@functools.lru_cache(maxsize=1024)
 def _read_text_cached(abs_path: str) -> str:
-    content = _file_text_cache.get(abs_path)
-    if content is None:
-        with open(abs_path, encoding="utf-8") as f:
-            content = f.read()
-        _file_text_cache[abs_path] = content
-    return content
+    with open(abs_path, encoding="utf-8") as f:
+        return f.read()
 
 
 def auto_watch_get_template(get_template):
@@ -307,11 +302,12 @@ def auto_watch_get_template(get_template):
     template_mod = sys.modules["ipyvue.Template"]
     has_source_url = "source_url" in template_mod.Template.class_traits()
 
+    @functools.wraps(get_template)
     def wrapper(abs_path):
         if settings.main.mode == "production":
             norm_path = os.path.normpath(abs_path)
             template = template_mod.template_registry.get(norm_path)
-            if template is not None:
+            if template is not None and template.comm is not None:
                 return template
 
             template_text = _read_text_cached(os.path.abspath(norm_path))
@@ -339,6 +335,7 @@ def cache_register_component_from_file(register_component_from_file):
     component_mod_vue = sys.modules["ipyvue.VueComponentRegistry"]
     supports_source_url = "source_url" in inspect.signature(component_mod_vue.register_component_from_string).parameters
 
+    @functools.wraps(register_component_from_file)
     def wrapper(name, file_name, relative_to_file=None):
         if settings.main.mode != "production":
             return register_component_from_file(name, file_name, relative_to_file)

@@ -1,9 +1,10 @@
 import asyncio
+import functools
 import hashlib
 import logging
 import os
 from pathlib import Path
-from typing import Dict, Optional, Tuple, Union, cast
+from typing import Optional, Tuple, Union, cast
 
 import ipyvuetify as v
 
@@ -17,18 +18,12 @@ import solara.server.settings
 
 logger = logging.getLogger("solara.Style")
 
-_css_file_cache: Dict[str, Tuple[str, str]] = {}
 
-
-def _read_css_file_cached(path: Path) -> Tuple[str, str]:
-    abs_path = os.path.abspath(path)
-    cached = _css_file_cache.get(abs_path)
-    if cached is None:
-        css_content = path.read_text(encoding="utf-8")
-        css_hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
-        cached = (css_content, css_hash)
-        _css_file_cache[abs_path] = cached
-    return cached
+@functools.lru_cache(maxsize=1024)
+def _read_css_file_cached(abs_path: str) -> Tuple[str, str]:
+    css_content = Path(abs_path).read_text(encoding="utf-8")
+    css_hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
+    return css_content, css_hash
 
 
 @solara.component
@@ -84,8 +79,8 @@ def Style(value: Union[str, Path] = ""):
     if css_content_reloaded is not None:
         css_content = css_content_reloaded
         hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
-    elif isinstance(value, Path) and solara.server.settings.main.mode == "production":
-        css_content, hash = _read_css_file_cached(value)
+    elif isinstance(value, Path) and solara._using_solara_server() and solara.server.settings.main.mode == "production":
+        css_content, hash = _read_css_file_cached(os.path.abspath(value))
     else:
         css_content = value.read_text(encoding="utf-8") if isinstance(value, Path) else value
         hash = hashlib.sha256(css_content.encode("utf-8")).hexdigest()
