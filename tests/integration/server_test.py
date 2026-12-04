@@ -359,3 +359,82 @@ def test_app_that_fails_to_load_does_not_break_the_next_test(solara_app, tmp_pat
             pass
     with solara_app("tests.integration.testapp"):
         pass
+
+
+def test_nodeps_preloads_match_requirejs_without_double_fetch(page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path):
+    with extra_include_path(HERE), solara_app("server_test:ClickButton"):
+        context = page_session.context.browser.new_context()
+        try:
+            page = context.new_page()
+            requests_seen = []
+            page.on("request", lambda req: requests_seen.append(req.url))
+            page.goto(solara_server.base_url)
+            page.locator("text=Clicked: 0").wait_for()
+
+            preloads = page.evaluate(
+                """() => Array.from(document.head.querySelectorAll('link[rel="preload"][as="script"]'))
+                    .map(el => ({ href: el.href, crossorigin: el.getAttribute('crossorigin') }))"""
+            )
+            preload_href_by_name: Dict[str, str] = {}
+            for name in ("jupyter-vue", "jupyter-vuetify"):
+                preload = next((p for p in preloads if f"/nbextensions/{name}/nodeps.js" in p["href"]), None)
+                assert preload is not None, f"missing preload hint for {name}/nodeps.js in {preloads}"
+                assert preload["crossorigin"] is None, f"preload for {name} must omit crossorigin"
+                preload_href_by_name[name] = preload["href"]
+
+            requirejs_scripts = page.evaluate(
+                """() => Array.from(document.querySelectorAll('script[data-requiremodule]'))
+                    .map(el => ({ mod: el.getAttribute('data-requiremodule'), src: el.src }))"""
+            )
+            for name, preload_href in preload_href_by_name.items():
+                matching_scripts = [s for s in requirejs_scripts if f"/nbextensions/{name}/nodeps.js" in s["src"]]
+                assert len(matching_scripts) == 1, f"expected RequireJS script for {name}, got {requirejs_scripts}"
+                assert matching_scripts[0]["src"] == preload_href
+
+            vue_reqs = [u for u in requests_seen if "/nbextensions/jupyter-vue/nodeps.js" in u]
+            vuetify_reqs = [u for u in requests_seen if "/nbextensions/jupyter-vuetify/nodeps.js" in u]
+            assert vue_reqs == [preload_href_by_name["jupyter-vue"]], f"expected single preloaded fetch for jupyter-vue/nodeps.js, got {vue_reqs}"
+            assert vuetify_reqs == [preload_href_by_name["jupyter-vuetify"]], (
+                f"expected single preloaded fetch for jupyter-vuetify/nodeps.js, got {vuetify_reqs}"
+            )
+        finally:
+            context.close()
+
+
+def test_mounts_before_window_load(page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path):
+    with extra_include_path(HERE), solara_app("server_test:ClickButton"):
+        context = page_session.context.browser.new_context()
+        pending_routes = []
+        try:
+            page = context.new_page()
+
+            def hold_image(route: playwright.sync_api.Route):
+                pending_routes.append(route)
+
+            page.route("**/slow-subresource-test.png", hold_image)
+            page.add_init_script(
+                """
+                document.addEventListener('DOMContentLoaded', () => {
+                    const img = document.createElement('img');
+                    img.src = '/static/assets/slow-subresource-test.png';
+                    document.body.appendChild(img);
+                }, { once: true });
+                """
+            )
+
+            page.goto(solara_server.base_url + "/", wait_until="domcontentloaded")
+            page.locator("text=Clicked: 0").wait_for()
+            assert len(pending_routes) >= 1
+            assert page.evaluate("document.readyState") == "interactive"
+
+            for route in list(pending_routes):
+                route.abort()
+            pending_routes.clear()
+            page.wait_for_function("() => document.readyState === 'complete'")
+        finally:
+            for route in pending_routes:
+                try:
+                    route.abort()
+                except Exception:
+                    pass
+            context.close()
