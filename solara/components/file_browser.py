@@ -4,7 +4,7 @@ import os
 from dataclasses import dataclass
 from os.path import isfile, join
 from pathlib import Path
-from typing import Any, Callable, Dict, Generic, List, Optional, TypeVar, Union, cast
+from typing import Any, Callable, Dict, Generic, List, Literal, Optional, TypeVar, Union, cast
 
 import humanize
 import ipyvuetify as vy
@@ -78,6 +78,7 @@ class FileListWidget(vy.VuetifyTemplate):
     double_clicked = traitlets.Dict(allow_none=True, default_value=None).tag(sync=True)
     click_event = traitlets.Dict(allow_none=True, default_value=None).tag(sync=True)
     double_click_event = traitlets.Dict(allow_none=True, default_value=None).tag(sync=True)
+    ellipsis = traitlets.Unicode("end").tag(sync=True)
     selected_names = traitlets.List(cast(List[str], [])).tag(sync=True)
     selection_state = traitlets.Dict(allow_none=True, default_value=None).tag(sync=True)
     use_selected_names = traitlets.Bool(False).tag(sync=True)
@@ -143,9 +144,12 @@ def _FileBrowserBase(
     validate_multiple: Optional[Callable[[List[T]], None]] = None,
     watch_key: Any = None,
     on_select_name: str = "on_select",
+    ellipsis: Literal["end", "middle"] = "end",
 ):
     if selection_mode not in {"open", "single", "multiple"}:
         raise ValueError("selection_mode must be 'open', 'single', or 'multiple'")
+    if ellipsis not in {"end", "middle"}:
+        raise ValueError("ellipsis must be 'end' or 'middle'")
 
     current_location = solara.use_reactive(location)
     selection_event_id, set_selection_event_id = solara.use_state(0)
@@ -363,6 +367,7 @@ def _FileBrowserBase(
             on_double_click_event=on_double_click,
             scroll_pos=scroll_pos,
             on_scroll_pos=set_scroll_pos,
+            ellipsis=ellipsis,
         )
         if selection_mode == "multiple":
             file_list_kwargs.update(
@@ -476,6 +481,7 @@ def _FileBrowserLocal(
     watch: bool = False,
     multiple: bool = False,
     allow_directory_string: bool = True,
+    ellipsis: Literal["end", "middle"] = "end",
 ):
     """Local filesystem implementation shared by FileBrowser variants."""
     if start_directory is not None:
@@ -517,6 +523,7 @@ def _FileBrowserLocal(
         validate_multiple=_validate_path_list,
         watch_key=watch,
         on_select_name="on_path_select",
+        ellipsis=ellipsis,
     )
 
 
@@ -533,6 +540,7 @@ def FileBrowser(
     start_directory=None,
     can_select=False,
     watch: bool = False,
+    ellipsis: Literal["end", "middle"] = "end",
 ):
     """File/directory browser at the server side.
 
@@ -560,6 +568,9 @@ def FileBrowser(
      * `start_directory`: (deprecated) Use directory instead.
      * `watch`: If `True`, watch the current directory for file changes and automatically refresh the file list.
         Requires the `watchfiles` package to be installed.
+     * `ellipsis`: Where to cut names that do not fit: `"end"` (default) or `"middle"`.
+        `"middle"` keeps the end of the name, such as the file extension, visible.
+        Hover a name to see it in full.
     """
     return _FileBrowserLocal(
         directory=directory,
@@ -573,6 +584,7 @@ def FileBrowser(
         start_directory=start_directory,
         can_select=can_select,
         watch=watch,
+        ellipsis=ellipsis,
     )
 
 
@@ -586,6 +598,7 @@ def FileBrowserMultiple(
     filter: Callable[[Path], bool] = lambda x: True,
     directory_first: bool = False,
     watch: bool = False,
+    ellipsis: Literal["end", "middle"] = "end",
 ):
     """File/directory browser that supports selecting multiple local paths.
 
@@ -610,6 +623,9 @@ def FileBrowserMultiple(
      * `directory_first`: If `True` directories are shown before files. Default: `False`.
      * `watch`: If `True`, watch the current directory for file changes and automatically refresh the file list.
         Requires the `watchfiles` package to be installed.
+     * `ellipsis`: Where to cut names that do not fit: `"end"` (default) or `"middle"`.
+        `"middle"` keeps the end of the name, such as the file extension, visible.
+        Hover a name to see it in full.
     """
     return _FileBrowserLocal(
         directory=directory,
@@ -622,4 +638,5 @@ def FileBrowserMultiple(
         watch=watch,
         multiple=True,
         allow_directory_string=False,
+        ellipsis=ellipsis,
     )
