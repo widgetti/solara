@@ -2002,7 +2002,6 @@ def test_computed_listener_reading_value_does_not_self_subscribe(kernel_context)
     assert calls == 3
     manager = cast(toestand.Computed, derived)._auto_subscriber.peek()
     assert derived not in manager.subscribed
-    assert derived not in manager.subscribed_previous_run
 
 
 def test_computed_recompute_effect_reading_value_does_not_recurse(kernel_context):
@@ -2076,3 +2075,374 @@ def test_computed_dropped_dependency_unsubscribed_before_fire(kernel_context):
         assert calls == 2
     finally:
         unsub()
+
+
+def _run_in_threads(context, **targets):
+    """Run each target in a thread named after its keyword, in the given kernel context."""
+    errors = []
+
+    def run(target):
+        try:
+            with context:
+                target()
+        except BaseException as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=run, args=(target,), name=name) for name, target in targets.items()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+        assert not thread.is_alive()
+    if errors:
+        raise errors[0]
+
+
+def test_computed_concurrent_recompute_does_not_leak_reactive_watch(kernel_context):
+    # https://github.com/widgetti/solara/issues/1256
+    # t2 enters the same context manager as t1 with the watch of `outer`, and t1 exits first
+    x = Reactive(0)
+    t1_inside_inner = threading.Event()
+    t2_inside_inner = threading.Event()
+    t1_exited_inner = threading.Event()
+    t2_recomputed_x = threading.Event()
+
+    @solara.lab.computed
+    def inner():
+        value = x.value
+        name = threading.current_thread().name
+        if name == "t1":
+            t1_inside_inner.set()
+            assert t2_inside_inner.wait(5)
+        elif name == "t2":
+            t2_inside_inner.set()
+            assert t1_exited_inner.wait(5)
+        return value
+
+    class Row:
+        """A value that never compares equal to another instance, like a fresh ORM row."""
+
+    @solara.lab.computed
+    def outer():
+        if threading.current_thread().name == "t2" and not t2_recomputed_x.is_set():
+            t2_recomputed_x.set()
+            x.set(x.peek() + 1)  # recomputes inner on t2, while t2's watch is the one of outer
+        inner.value
+        return Row()
+
+    assert isinstance(outer.value, Row)
+    watch_after_recompute = []
+
+    def t1():
+        x.set(1)
+        t1_exited_inner.set()
+        watch_after_recompute.append(toestand.thread_local.reactive_watch)
+        outer.value
+        # with the watch of outer leaked into this thread, outer subscribes to itself, and
+        # since it never compares equal, this set would never stop firing (RecursionError)
+        x.set(100)
+
+    def t2():
+        assert t1_inside_inner.wait(5)
+        cast(toestand.Computed, outer)._auto_subscriber.value.on_change()
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    assert watch_after_recompute == [None]
+
+
+def test_auto_subscribe_concurrent_runs_restore_their_own_thread(kernel_context):
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+    t1_inside = threading.Event()
+    t2_inside = threading.Event()
+    t1_exited = threading.Event()
+    t2_used: Set[toestand.ValueBase] = set()
+    t2_watch = unittest.mock.Mock()
+    restored = {}
+
+    def t1():
+        with manager:
+            t1_inside.set()
+            assert t2_inside.wait(5)
+        restored["t1"] = (toestand.thread_local.reactive_used, toestand.thread_local.reactive_watch)
+        t1_exited.set()
+
+    def t2():
+        toestand.thread_local.reactive_used = t2_used
+        toestand.thread_local.reactive_watch = t2_watch
+        assert t1_inside.wait(5)
+        with manager:
+            t2_inside.set()
+            assert t1_exited.wait(5)
+        restored["t2"] = (toestand.thread_local.reactive_used, toestand.thread_local.reactive_watch)
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    assert restored["t1"] == (None, None)
+    assert restored["t2"][0] is t2_used
+    assert restored["t2"][1] is t2_watch
+
+
+def test_auto_subscribe_reentrant_run_restores_outer_state():
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+    used: Set[toestand.ValueBase] = set()
+    watch = unittest.mock.Mock()
+    toestand.thread_local.reactive_used = used
+    toestand.thread_local.reactive_watch = watch
+    try:
+        with manager:
+            inner_used = toestand.thread_local.reactive_used
+            with manager:
+                pass
+            assert toestand.thread_local.reactive_used is inner_used
+            assert toestand.thread_local.reactive_watch == manager.add
+        assert toestand.thread_local.reactive_used is used
+        assert toestand.thread_local.reactive_watch is watch
+        assert toestand.thread_local.auto_subscribe_stack == []
+    finally:
+        toestand.thread_local.reactive_used = None
+        toestand.thread_local.reactive_watch = None
+
+
+def test_auto_subscribe_concurrent_runs_share_subscriptions(kernel_context):
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    x = Reactive(1)
+    y = Reactive(2)
+    t1_read = threading.Event()
+    t2_read = threading.Event()
+    t1_exited = threading.Event()
+
+    def t1():
+        with manager:
+            x.value
+            t1_read.set()
+            assert t2_read.wait(5)
+        t1_exited.set()
+
+    def t2():
+        assert t1_read.wait(5)
+        with manager:
+            x.value
+            y.value
+            t2_read.set()
+            assert t1_exited.wait(5)
+            # t1 did not read y, but this run did and is still in progress
+            assert _listener_count(y, kernel_context.id) == 1
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    # both runs read x, but there should only be one subscription
+    assert _listener_count(x, kernel_context.id) == 1
+    assert _listener_count(y, kernel_context.id) == 1
+    x.value = 10
+    assert on_change.call_count == 1
+
+    # a later run that only reads x removes what the previous runs did read
+    with manager:
+        x.value
+    assert _listener_count(x, kernel_context.id) == 1
+    assert _listener_count(y, kernel_context.id) == 0
+
+    manager.unsubscribe_all()
+    assert _listener_count(x, kernel_context.id) == 0
+
+
+def test_auto_subscribe_root_covers_field():
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    root = Reactive(Bears(type="brown", count=1))
+    count = Ref(root.fields.count)
+
+    with manager:
+        assert count.value == 1
+        assert root.value.count == 1
+    assert list(manager.subscribed) == [root]
+
+    root.value = Bears(type="brown", count=2)
+    assert on_change.call_count == 1
+    manager.unsubscribe_all()
+
+
+def test_auto_subscribe_survives_replaced_thread_local_reactive_used(kernel_context):
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    x = Reactive(1)
+    y = Reactive(2)
+
+    with manager:
+        x.value
+        # Mimic callers like solara.website.components.notebook that swap thread_local.reactive_used
+        toestand.thread_local.reactive_used = set()
+        y.value
+
+    assert manager._runs == {}
+    assert _listener_count(x, kernel_context.id) == 1
+    assert _listener_count(y, kernel_context.id) == 1
+
+    # A subsequent run that drops y must be able to unsubscribe it cleanly.
+    with manager:
+        x.value
+    assert _listener_count(x, kernel_context.id) == 1
+    assert _listener_count(y, kernel_context.id) == 0
+
+    manager.unsubscribe_all()
+    assert _listener_count(x, kernel_context.id) == 0
+
+
+def test_auto_subscribe_exception_keeps_previous_subscriptions(kernel_context):
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    a = Reactive(1)
+    b = Reactive(2)
+
+    with manager:
+        a.value
+        b.value
+    assert _listener_count(a, kernel_context.id) == 1
+    assert _listener_count(b, kernel_context.id) == 1
+
+    # A run that fails before reading b must not drop b's subscription.
+    with pytest.raises(RuntimeError, match="boom"):
+        with manager:
+            a.value
+            raise RuntimeError("boom")
+
+    assert manager._runs == {}
+    assert _listener_count(a, kernel_context.id) == 1
+    assert _listener_count(b, kernel_context.id) == 1
+    b.value = 20
+    assert on_change.call_count == 1
+
+    manager.unsubscribe_all()
+    assert _listener_count(a, kernel_context.id) == 0
+    assert _listener_count(b, kernel_context.id) == 0
+
+
+def test_auto_subscribe_unsubscribe_all_prevents_concurrent_resubscribe(kernel_context):
+    entered_subscribe = threading.Event()
+    allow_subscribe_return = threading.Event()
+
+    class SlowSubscribeReactive(Reactive[int]):
+        def subscribe_change(self, listener, scope=None):
+            entered_subscribe.set()
+            assert allow_subscribe_return.wait(5)
+            return super().subscribe_change(listener, scope=scope)
+
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+    x = SlowSubscribeReactive(1)
+
+    def t_read():
+        with manager:
+            x.value
+
+    def t_close():
+        assert entered_subscribe.wait(5)
+        manager.unsubscribe_all()
+        allow_subscribe_return.set()
+
+    _run_in_threads(kernel_context, t_read=t_read, t_close=t_close)
+    assert manager.subscribed == {}
+    assert manager._runs == {}
+    assert manager.reactive_used is None
+    assert _listener_count(x, kernel_context.id) == 0
+
+
+def test_auto_subscribe_add_does_not_hold_lock_during_subscribe_change(kernel_context):
+    store_lock = threading.Lock()
+    t1_in_subscribe = threading.Event()
+    t2_holding_store_lock = threading.Event()
+
+    class LockingReactive(Reactive[int]):
+        def subscribe_change(self, listener, scope=None):
+            t1_in_subscribe.set()
+            assert t2_holding_store_lock.wait(5)
+            with store_lock:
+                return super().subscribe_change(listener, scope=scope)
+
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+    x = LockingReactive(1)
+    y = Reactive(2)
+
+    def t1():
+        with manager:
+            x.value
+
+    def t2():
+        assert t1_in_subscribe.wait(5)
+        with store_lock:
+            t2_holding_store_lock.set()
+            # Acquires manager._lock while holding store_lock; would deadlock if t1 held manager._lock
+            with manager:
+                y.value
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    manager.unsubscribe_all()
+    assert _listener_count(x, kernel_context.id) == 0
+    assert _listener_count(y, kernel_context.id) == 0
+
+
+def test_auto_subscribe_root_then_field_keeps_field_subscription(kernel_context):
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    root = Reactive(Bears(type="brown", count=1))
+    count = Ref(root.fields.count)
+
+    # Sequential: run 1 reads root, run 2 reads only the field.
+    with manager:
+        assert root.value.count == 1
+    assert list(manager.subscribed) == [root]
+
+    with manager:
+        assert count.value == 1
+    assert list(manager.subscribed) == [count]
+
+    root.value = Bears(type="brown", count=2)
+    assert on_change.call_count == 1
+
+    # Concurrent: t1 reads root and exits first; t2 reads only count and exits second.
+    t1_read_root = threading.Event()
+    t2_read_count = threading.Event()
+    t1_exited = threading.Event()
+
+    def t1():
+        with manager:
+            root.value
+            t1_read_root.set()
+            assert t2_read_count.wait(5)
+        t1_exited.set()
+
+    def t2():
+        assert t1_read_root.wait(5)
+        with manager:
+            count.value
+            t2_read_count.set()
+            assert t1_exited.wait(5)
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    assert list(manager.subscribed) == [count]
+    root.value = Bears(type="brown", count=3)
+    assert on_change.call_count == 2
+
+    manager.unsubscribe_all()
+    assert _listener_count(root, kernel_context.id) == 0
+
+
+def test_auto_subscribe_repeated_exceptions_do_not_leak_field_subscriptions(kernel_context):
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    fallback = Reactive(0)
+    root = Reactive(Bears(type="brown", count=1))
+
+    with manager:
+        fallback.value
+
+    for _ in range(4):
+        with pytest.raises(RuntimeError, match="retry"):
+            with manager:
+                Ref(root.fields.count).value
+                raise RuntimeError("retry")
+        # Keeps last successful dependency (fallback) plus only the current attempt's field ref.
+        assert _listener_count(fallback, kernel_context.id) == 1
+        assert _listener_count(root, kernel_context.id) == 1
+
+    manager.unsubscribe_all()
+    assert _listener_count(fallback, kernel_context.id) == 0
+    assert _listener_count(root, kernel_context.id) == 0
