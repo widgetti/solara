@@ -137,27 +137,50 @@ def ConfirmationDialog(
     ):
         with solara.v.Card():
             solara.v.CardTitle(children=[title])
-            with solara.v.CardText(style_="min-height: 64px"):
-                if isinstance(content, str):
-                    solara.Text(content)
+            card_text_children: List[solara.Element] = []
+            extra_display: list = []
+            if isinstance(content, str):
+                card_text_children.append(solara.Text(content))
+            elif isinstance(content, solara.Element):
+                card_text_children.append(content)
+            else:
+                extra_display.append(content)
+            for child in children:
+                if isinstance(child, solara.Element):
+                    card_text_children.append(child)
                 else:
-                    solara.display(content)
-                if children:
-                    solara.display(*children)
-            with solara.v.CardActions(class_="justify-end"):
-                if isinstance(cancel, str):
-                    solara.Button(label=cancel, on_click=perform_cancel, text=True, classes=["grey--text", "text--darken-2"])
-                else:
-                    # the user may have passed in on_click already
-                    user_on_click_cancel = cancel.kwargs.get("on_click")
-                    # override or add our own on_click handler
-                    cancel.kwargs = {**cancel.kwargs, "on_click": perform_cancel}
-                    solara.display(cancel)
+                    extra_display.append(child)
+            with solara.v.CardText(style_="min-height: 64px", children=card_text_children):
+                if extra_display:
+                    solara.display(*extra_display)
 
-                # similar as cancel
-                if isinstance(ok, str):
-                    solara.Button(label=ok, on_click=perform_ok, dark=True, color="primary", elevation=0)
+            card_actions_children: List[solara.Element] = []
+            extra_action_display: list = []
+            if isinstance(cancel, str):
+                card_actions_children.append(
+                    solara.Button(label=cancel, on_click=perform_cancel, text=True, classes=["grey--text", "text--darken-2"])
+                )
+            else:
+                # the user may have passed in on_click already
+                user_on_click_cancel = cancel.kwargs.get("on_click")
+                # override or add our own on_click handler
+                cancel.kwargs = {**cancel.kwargs, "on_click": perform_cancel}
+                if isinstance(cancel, solara.Element):
+                    card_actions_children.append(cancel)
                 else:
-                    user_on_click_ok = ok.kwargs.get("on_click")
-                    ok.kwargs = {**ok.kwargs, "on_click": perform_ok}
-                    solara.display(ok)
+                    extra_action_display.append(cancel)
+
+            # similar as cancel
+            if isinstance(ok, str):
+                card_actions_children.append(solara.Button(label=ok, on_click=perform_ok, dark=True, color="primary", elevation=0))
+            else:
+                user_on_click_ok = ok.kwargs.get("on_click")
+                ok.kwargs = {**ok.kwargs, "on_click": perform_ok}
+                if isinstance(ok, solara.Element):
+                    card_actions_children.append(ok)
+                else:
+                    extra_action_display.append(ok)
+
+            with solara.v.CardActions(class_="justify-end", children=card_actions_children):
+                if extra_action_display:
+                    solara.display(*extra_action_display)
