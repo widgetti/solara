@@ -157,9 +157,7 @@ def ConfirmationDialog(
             card_actions_children: List[solara.Element] = []
             extra_action_display: list = []
             if isinstance(cancel, str):
-                card_actions_children.append(
-                    solara.Button(label=cancel, on_click=perform_cancel, text=True, classes=["grey--text", "text--darken-2"])
-                )
+                card_actions_children.append(solara.Button(label=cancel, on_click=perform_cancel, text=True, classes=["grey--text", "text--darken-2"]))
             else:
                 # the user may have passed in on_click already
                 user_on_click_cancel = cancel.kwargs.get("on_click")
