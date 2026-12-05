@@ -2750,3 +2750,158 @@ def test_valuebase_fire_releases_listener_snapshot_outside_lock(kernel_context, 
 
     assert finalized == 4
     assert _listener_count(store, kernel_context.id) == 0
+
+
+def test_valuebase_fire_finalizer_unsubscribe_during_context_hash(kernel_context, monkeypatch):
+    """A finalizer unsubscribing during Context.__hash__ in fire() must not deadlock or mutate an iterated set."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    store = get_storage(Reactive(0))
+    dropped = unittest.mock.Mock()
+    kept = unittest.mock.Mock()
+    kept2 = unittest.mock.Mock()
+    unsub_dropped = store.subscribe(dropped)
+    unsub_kept = store.subscribe(kept)
+    unsub_kept2 = store.subscribe_change(kept2)
+
+    original_hash = toestand.Context.__hash__
+    triggered = False
+
+    def hash_with_finalizer(self):
+        nonlocal triggered
+        if not triggered:
+            triggered = True
+            unsub_dropped()
+        return original_hash(self)
+
+    monkeypatch.setattr(toestand.Context, "__hash__", hash_with_finalizer)
+    _run_in_threads(kernel_context, fire=lambda: store.fire(1, 0))
+
+    assert triggered
+    dropped.assert_not_called()
+    kept.assert_called_once_with(1)
+    kept2.assert_called_once_with(1, 0)
+    unsub_kept()
+    unsub_kept2()
+    assert _listener_count(store, kernel_context.id) == 0
+
+
+def test_valuebase_gc_finalizer_unsubscribe_during_fire_does_not_deadlock(kernel_context, monkeypatch):
+    """Cyclic garbage whose __del__ unsubscribes, collected during fire(), must not deadlock."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    store = Reactive(0)
+    finalized = 0
+
+    class Watcher:
+        def __init__(self):
+            self.unsub = store.subscribe(lambda _v: None)
+            self.cycle = self  # only the cyclic GC frees it
+
+        def __del__(self):
+            nonlocal finalized
+            finalized += 1
+            self.unsub()
+
+    def fire_with_gc():
+        unsubs = [store.subscribe(lambda _v: None) for _ in range(20)]
+        threshold = gc.get_threshold()
+        gc.set_threshold(1)
+        try:
+            for i in range(1, 25):
+                Watcher()
+                store.value = i
+        finally:
+            gc.set_threshold(*threshold)
+            for unsub in unsubs:
+                unsub()
+
+    _run_in_threads(kernel_context, fire=fire_with_gc)
+    gc.collect()
+    assert finalized == 24
+    assert _listener_count(store, kernel_context.id) == 0
+
+
+def test_computed_older_overlapping_run_does_not_drop_newer_dependency(kernel_context, monkeypatch):
+    """An older overlapping Computed run exiting last must not prune the newer run's dependencies."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    flag, x, y = Reactive(True), Reactive(0), Reactive(0)
+    in_f, release = threading.Event(), threading.Event()
+
+    @solara.lab.computed
+    def c():
+        if flag.value:
+            value = ("x", x.value)
+            if threading.current_thread().name == "slow":
+                in_f.set()
+                assert release.wait(5)
+            return value
+        return ("y", y.value)
+
+    assert c.value == ("x", 0)
+
+    def slow():
+        x.value = 1  # recompute 1 reads flag=True and x, blocks inside c
+
+    def fast():
+        assert in_f.wait(5)
+        flag.value = False  # recompute 2 reads flag=False and y, exits first
+        release.set()
+
+    _run_in_threads(kernel_context, slow=slow, fast=fast)
+    y.value = 42
+    assert c.value == ("y", 42)
+    # after a newer run completes on the y branch, the outdated x dependency is pruned
+    assert _listener_count(x, kernel_context.id) == 0
+    assert _listener_count(y, kernel_context.id) == 1
+
+
+def test_auto_subscribe_reentrant_run_keeps_outer_and_inner_dependencies(kernel_context, monkeypatch):
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    manager = toestand.AutoSubscribeContextManager(lambda: None)
+    a, b, c = Reactive(1), Reactive(2), Reactive(3)
+    with manager:
+        a.value
+        with manager:
+            b.value
+        c.value
+    for reactive in (a, b, c):
+        assert _listener_count(reactive, kernel_context.id) == 1
+    manager.unsubscribe_all()
+    for reactive in (a, b, c):
+        assert _listener_count(reactive, kernel_context.id) == 0
+
+
+def test_auto_subscribe_older_success_keeps_newer_failed_run_dependencies(kernel_context, monkeypatch):
+    """An older run that succeeds after a newer run raised must not prune what the newer run read."""
+    monkeypatch.setattr(toestand, "_using_solara_server", lambda: True)
+    on_change = unittest.mock.Mock()
+    manager = toestand.AutoSubscribeContextManager(on_change)
+    x, y, z = Reactive(1), Reactive(2), Reactive(3)
+    t1_read = threading.Event()
+    t2_exited = threading.Event()
+
+    def t1():
+        with manager:
+            x.value  # seq 1, outdated
+            t1_read.set()
+            assert t2_exited.wait(5)
+
+    def t2():
+        assert t1_read.wait(5)
+        with pytest.raises(ValueError):
+            with manager:
+                y.value  # seq 2, newer, raises
+                raise ValueError("boom")
+        t2_exited.set()
+
+    _run_in_threads(kernel_context, t1=t1, t2=t2)
+    assert _listener_count(y, kernel_context.id) == 1
+    y.value = 20
+    assert on_change.call_count == 1
+
+    with manager:
+        z.value  # seq 3 succeeds and is newer than the failed run
+    assert _listener_count(x, kernel_context.id) == 0
+    assert _listener_count(y, kernel_context.id) == 0
+    assert _listener_count(z, kernel_context.id) == 1
+    manager.unsubscribe_all()
+    assert _listener_count(z, kernel_context.id) == 0
