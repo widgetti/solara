@@ -1,0 +1,1014 @@
+"""Opt-in lightweight dict-backed widgets for eligible ``ipyvue`` classes.
+
+Enabled with ``SOLARA_SERVER_WIDGET_BACKEND=fast`` (``settings.server.widget_backend``).
+Replaces eligible pure-Python ``ipyvue`` widgets (``VueWidget``, ``VueTemplate``,
+``Template``, ``VueComponent``) with ``__slots__`` ``DictWidget`` proxies that skip
+``traitlets.HasTraits`` construction overhead and pre-serialize class default JSON
+tails once per widget class, while emitting standard Jupyter ``comm_open`` /
+``comm_msg`` / ``comm_close`` messages.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import inspect
+import json
+import logging
+import os
+import sys
+import threading
+import time
+import types
+import weakref
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterable
+
+import ipyvue
+import ipywidgets
+import ipywidgets.widgets.widget as _iw
+import reacton.core as _rcore
+import traitlets
+
+from . import kernel as _skernel
+from . import kernel_context as _kc
+from . import settings as _settings
+
+logger = logging.getLogger("solara.server.fast_widget")
+
+_fl_mod = sys.modules["ipyvue.ForceLoad"]
+_tpl_mod = sys.modules["ipyvue.Template"]
+_vcr_mod = sys.modules["ipyvue.VueComponentRegistry"]
+_vtw_mod = sys.modules["ipyvue.VueTemplateWidget"]
+_vw_mod = sys.modules["ipyvue.VueWidget"]
+
+_FORCE_LOAD = _fl_mod.force_load_instance
+_STOCK_WIDGET_TO_JSON = _iw._widget_to_json
+_MISSING = object()
+
+_SAFE_INITS = frozenset(
+    {
+        _iw.Widget.__init__,
+        ipywidgets.DOMWidget.__init__,
+        _vw_mod.VueWidget.__init__,
+        _vtw_mod.VueTemplate.__init__,
+        _tpl_mod.Template.__init__,
+        _vcr_mod.VueComponent.__init__,
+    }
+)
+_ALWAYS_KEEP_TRIM = frozenset(
+    {
+        "_model_name",
+        "_model_module",
+        "_model_module_version",
+        "_view_name",
+        "_view_module",
+        "_view_module_version",
+        "_jupyter_vue",
+        "children",
+        "layout",
+        "_events",
+        "v_model",
+        "v_slots",
+        "events",
+        "template",
+        "scoped_css_support",
+        "name",
+        "component",
+        "components",
+        "tag",
+    }
+)
+# Properties that the JS base models default to these exact values; only trim
+# when the Python class default equals the JS default.
+_JS_BASE_DEFAULTS: dict[str, Any] = {
+    "slot": None,
+    "style_": None,
+    "class_": None,
+    "attributes": None,
+    "v_on": None,
+    "_dom_classes": [],
+    "_view_count": None,
+    "tabbable": None,
+    "tooltip": None,
+    "css": None,
+    "methods": None,
+    "data": None,
+    "_component_instances": [],
+    "source_url": None,
+}
+_BINARY_TRAIT_TYPES = tuple(t for t in (getattr(traitlets, "Bytes", None), getattr(traitlets, "CBytes", None)) if t is not None)
+
+_SCHEMA_CACHE: weakref.WeakKeyDictionary[Any, FastWidgetSchema] = weakref.WeakKeyDictionary()
+_ELIGIBLE_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+_ESCAPED_STR_CACHE: dict[str, str] = {}
+_SEQ_LOCK = threading.Lock()
+_WIDGET_SEQ = 0
+_MSG_SEQ = 0
+_INSTALLED = False
+
+
+def _next_widget_id() -> str:
+    global _WIDGET_SEQ
+    with _SEQ_LOCK:
+        _WIDGET_SEQ += 1
+        return f"dw{_WIDGET_SEQ}"
+
+
+def _next_msg_id(prefix: str = "pm") -> str:
+    global _MSG_SEQ
+    with _SEQ_LOCK:
+        _MSG_SEQ += 1
+        return f"{prefix}{_MSG_SEQ}"
+
+
+def _values_equal(a: Any, b: Any) -> bool:
+    if a is b:
+        return True
+    if a is _MISSING or b is _MISSING:
+        return False
+    try:
+        return bool(a == b)
+    except Exception:
+        return False
+
+
+def _escape_str_cached(s: str) -> str:
+    hit = _ESCAPED_STR_CACHE.get(s)
+    if hit is not None:
+        return hit
+    enc = json.dumps(s, ensure_ascii=False)
+    if len(_ESCAPED_STR_CACHE) < 1024:
+        _ESCAPED_STR_CACHE[s] = enc
+    return enc
+
+
+def _fast_to_json(x: Any, manager: Any) -> Any:
+    if type(x) is DictWidget:
+        return f"IPY_MODEL_{x._model_id}"
+    if isinstance(x, list):
+        return [_fast_to_json(i, manager) for i in x]
+    if isinstance(x, tuple):
+        return [_fast_to_json(i, manager) for i in x]
+    if isinstance(x, dict):
+        return {k: _fast_to_json(v, manager) for k, v in x.items()}
+    return _STOCK_WIDGET_TO_JSON(x, manager)
+
+
+def _contains_bytes(val: Any) -> bool:
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        return True
+    if isinstance(val, (list, tuple, set)):
+        return any(_contains_bytes(item) for item in val)
+    if isinstance(val, dict):
+        return any(_contains_bytes(v) for v in val.values())
+    return False
+
+
+def _has_binary_default(trait: Any) -> bool:
+    if _BINARY_TRAIT_TYPES and isinstance(trait, _BINARY_TRAIT_TYPES):
+        return True
+    for sub in getattr(trait, "trait_types", ()):
+        if _has_binary_default(sub):
+            return True
+    inner = getattr(trait, "_trait", None)
+    if inner is not None and _has_binary_default(inner):
+        return True
+    val_trait = getattr(trait, "_value_trait", None)
+    if val_trait is not None and _has_binary_default(val_trait):
+        return True
+    dv = trait.default_value
+    if dv is traitlets.Undefined:
+        try:
+            dv = trait.make_dynamic_default()
+        except Exception:
+            dv = None
+    return _contains_bytes(dv)
+
+
+def is_eligible(cls: Any) -> bool:
+    """Return True when ``cls`` can be safely represented by a ``DictWidget``."""
+    if not isinstance(cls, type):
+        return False
+    hit = _ELIGIBLE_CACHE.get(cls)
+    if hit is not None:
+        return hit
+    cls_any: Any = cls
+    # Computed dynamically so patch.patch() wrapping Widget.close and ipyvue 1.13+
+    # base close() (which only clears event handlers, as DictWidget.close does) stay eligible.
+    safe_closes = (
+        _iw.Widget.close,
+        ipywidgets.DOMWidget.close,
+        _vw_mod.VueWidget.close,
+        _vtw_mod.VueTemplate.close,
+        _tpl_mod.Template.close,
+        _vcr_mod.VueComponent.close,
+    )
+    ok = (
+        issubclass(cls, (_vw_mod.VueWidget, _vtw_mod.VueTemplate, _tpl_mod.Template, _vcr_mod.VueComponent))
+        and cls_any.__init__ in _SAFE_INITS
+        and cls_any.close in safe_closes
+        and not any("sync_ref" in t.metadata for t in cls_any.class_traits().values())
+    )
+    if ok:
+        all_gens = getattr(cls, "_all_trait_default_generators", {})
+        for name, trait in cls_any.class_traits(sync=True).items():
+            if _has_binary_default(trait):
+                ok = False
+                break
+            gen = all_gens.get(name)
+            if gen is not None and gen != trait.default and name != "scoped_css_support":
+                ok = False
+                break
+        # VueTemplate subclasses with dynamic `components` rely on ipyvue's create_widget/update_ref/destroy_widget messages.
+        if ok and issubclass(cls, _vtw_mod.VueTemplate):
+            comp_trait = cls_any.class_traits().get("components")
+            if comp_trait is not None:
+                dv = comp_trait.make_dynamic_default() if comp_trait.default_value is traitlets.Undefined else comp_trait.default_value
+                if dv:
+                    ok = False
+    if ok:
+        handler_types = (traitlets.traitlets.ObserveHandler, traitlets.traitlets.ValidateHandler)
+        for base in cls.__mro__:
+            if base is _iw.Widget:
+                break
+            for val in base.__dict__.values():
+                if isinstance(val, handler_types):
+                    ok = False
+                    break
+            if not ok:
+                break
+    _ELIGIBLE_CACHE[cls] = ok
+    return ok
+
+
+class FastWidgetSchema:
+    __slots__ = (
+        "_cls_ref",
+        "sync_names",
+        "sync_set",
+        "all_names",
+        "defaults",
+        "kv_json",
+        "tail_cache",
+        "trim_names",
+        "trim_tail_cache",
+        "custom_to_json",
+        "custom_from_json",
+        "is_vue_template",
+        "is_vue_widget",
+        "vue_methods",
+        "vue_events",
+        "large_str_props",
+        "template_abs_path",
+        "_tpl_content",
+    )
+
+    def __init__(self, cls: Any) -> None:
+        # Weak ref avoids keeping the WeakKeyDictionary key alive in _SCHEMA_CACHE.
+        self._cls_ref = weakref.ref(cls)
+        self.is_vue_template = issubclass(cls, _vtw_mod.VueTemplate)
+        self.is_vue_widget = issubclass(cls, _vw_mod.VueWidget)
+        all_traits = cls.class_traits()
+        sync_traits = cls.class_traits(sync=True)
+        self.all_names = frozenset(all_traits)
+        self.sync_names = tuple(sync_traits)
+        self.sync_set = frozenset(self.sync_names)
+
+        self.vue_methods: dict[str, Callable] = {}
+        if self.is_vue_template:
+            for attr_name in dir(cls):
+                if attr_name.startswith("vue_"):
+                    fn = getattr(cls, attr_name)
+                    if callable(fn):
+                        self.vue_methods[attr_name[4:]] = fn
+        self.vue_events = tuple(self.vue_methods)
+
+        self.template_abs_path: str | None = None
+        self._tpl_content: str | None = None
+        if self.is_vue_template:
+            tf = getattr(cls, "template_file", None)
+            if isinstance(tf, str):
+                self.template_abs_path = os.path.normpath(os.path.abspath(tf))
+            elif isinstance(tf, tuple):
+                self.template_abs_path = os.path.normpath(os.path.join(os.path.dirname(tf[0]), tf[1]))
+
+        if issubclass(cls, _tpl_mod.Template):
+            self.large_str_props = frozenset({"template"})
+        elif issubclass(cls, _vcr_mod.VueComponent):
+            self.large_str_props = frozenset({"component"})
+        else:
+            self.large_str_props = frozenset()
+
+        defaults: dict[str, Any] = {}
+        for name, trait in all_traits.items():
+            if name in sync_traits:
+                continue
+            dv = trait.default_value
+            if dv is traitlets.Undefined:
+                try:
+                    val_ns = trait.make_dynamic_default()
+                except Exception:
+                    val_ns = None
+            else:
+                val_ns = dv
+            defaults[name] = val_ns
+
+        kv_json: dict[str, str] = {}
+        custom_to_json: dict[str, Callable] = {}
+        custom_from_json: dict[str, Callable] = {}
+        trim_names: list[str] = []
+        for name, trait in sync_traits.items():
+            if name == "layout":
+                val: Any = None
+            elif name == "_jupyter_vue":
+                val = _FORCE_LOAD
+            elif name == "scoped_css_support" and self.is_vue_template:
+                val = getattr(ipyvue, "scoped_css_support", False)
+            elif name == "events" and self.is_vue_template:
+                val = list(self.vue_events)
+            elif name == "template" and self.is_vue_template:
+                if self.template_abs_path is not None:
+                    val = ""
+                else:
+                    dv = trait.default_value
+                    val = "" if dv is traitlets.Undefined else dv
+            else:
+                dv = trait.default_value
+                val = trait.make_dynamic_default() if dv is traitlets.Undefined else dv
+            defaults[name] = val
+            tj = trait.metadata.get("to_json")
+            fj = trait.metadata.get("from_json")
+            if fj is not None:
+                custom_from_json[name] = fj
+            if tj is not None and tj is not _STOCK_WIDGET_TO_JSON and tj is not _fast_to_json:
+                custom_to_json[name] = tj
+                if val is None:
+                    sval: Any = None
+                else:
+                    try:
+                        sval = tj(val, None)
+                    except Exception:
+                        sval = None
+            else:
+                sval = _fast_to_json(val, None)
+            kv_json[name] = f'"{name}":{json.dumps(sval, separators=(",", ":"), ensure_ascii=False)}'
+            matches_js_base = name in _JS_BASE_DEFAULTS and _values_equal(val, _JS_BASE_DEFAULTS[name])
+            if name in _ALWAYS_KEEP_TRIM or (not matches_js_base and (val is not None or isinstance(trait, (traitlets.Union, traitlets.Any)))):
+                trim_names.append(name)
+
+        self.defaults = defaults
+        self.kv_json = kv_json
+        self.custom_to_json = custom_to_json or None
+        self.custom_from_json = custom_from_json or None
+        self.trim_names = tuple(trim_names)
+        self.tail_cache: dict[frozenset, str] = {frozenset(): ",".join(kv_json[k] for k in self.sync_names)}
+        self.trim_tail_cache: dict[frozenset, str] = {frozenset(): ",".join(kv_json[k] for k in self.trim_names)}
+
+    @property
+    def cls(self) -> Any:
+        return self._cls_ref()
+
+    def get_tail(self, passed: frozenset, trimmed: bool = True) -> str:
+        cache = self.trim_tail_cache if trimmed else self.tail_cache
+        hit = cache.get(passed)
+        if hit is not None:
+            return hit
+        names = self.trim_names if trimmed else self.sync_names
+        tail = ",".join(self.kv_json[k] for k in names if k not in passed)
+        if len(cache) < 256:
+            cache[passed] = tail
+        return tail
+
+
+def get_schema(cls: Any) -> FastWidgetSchema:
+    schema = _SCHEMA_CACHE.get(cls)
+    if schema is None:
+        schema = FastWidgetSchema(cls)
+        _SCHEMA_CACHE[cls] = schema
+    return schema
+
+
+def _env_prefix(kernel: Any) -> str:
+    now = int(time.time())
+    if getattr(kernel, "_solara_env_sec", -1) == now:
+        return kernel._solara_env_prefix
+    date_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    sid = getattr(kernel.session, "session", "solara") if kernel.session else "solara"
+    user = getattr(kernel.session, "username", "solara") if kernel.session else "solara"
+    pref = f'"username":{json.dumps(user)},"session":{json.dumps(sid)},"date":"{date_iso}","version":"5.3"'
+    kernel._solara_env_sec = now
+    kernel._solara_env_prefix = pref
+    return pref
+
+
+def _serialize_prop_value(schema: FastWidgetSchema, name: str, value: Any, widget: Any) -> Any:
+    if schema.custom_to_json and name in schema.custom_to_json:
+        return schema.custom_to_json[name](value, widget)
+    return _fast_to_json(value, None)
+
+
+def _encode_val(schema: FastWidgetSchema, name: str, value: Any, widget: Any) -> str:
+    if name in schema.large_str_props and type(value) is str:
+        return _escape_str_cached(value)
+    if schema.custom_to_json and name in schema.custom_to_json:
+        value = schema.custom_to_json[name](value, widget)
+    else:
+        tv = type(value)
+        if tv is DictWidget:
+            return f'"IPY_MODEL_{value._model_id}"'
+        if tv is str:
+            return json.dumps(value, ensure_ascii=False)
+        if tv is bool:
+            return "true" if value else "false"
+        if tv is int or tv is float:
+            return json.dumps(value)
+        if value is None:
+            return "null"
+        value = _fast_to_json(value, None)
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default)
+
+
+def _send_ws_message(kernel: Any, payload: str) -> None:
+    """Send a standard Jupyter iopub JSON message to all attached websockets."""
+    session = getattr(kernel, "session", None)
+    if session is None or not session.websockets:
+        return
+    _skernel.send_websockets(session.websockets, payload)
+
+
+def _invoke_event_callback(cb: Callable, widget: DictWidget, event: str, data: Any, buffers: Any) -> None:
+    if buffers:
+        try:
+            n_params = len(inspect.signature(cb).parameters)
+        except (TypeError, ValueError):
+            n_params = 3
+        if n_params >= 4:
+            cb(widget, event, data, buffers)
+            return
+    cb(widget, event, data)
+
+
+class DictWidget:
+    """Lightweight ``__slots__`` proxy for eligible ``ipyvue`` widgets."""
+
+    __slots__ = (
+        "_schema",
+        "_model_id",
+        "_state",
+        "_kernel",
+        "_ctx_ref",
+        "_rc",
+        "_observers",
+        "_events_map",
+        "_hold_sync",
+        "_pending",
+        "_closed",
+        "_react_meta",
+        "__weakref__",
+    )
+    _schema: FastWidgetSchema
+    _model_id: str
+    _state: dict[str, Any]
+    _kernel: Any
+    _ctx_ref: Any
+    _rc: Any
+    _observers: dict[Any, list[Callable]] | None
+    _events_map: dict[str, list[Callable]] | None
+    _hold_sync: int
+    _pending: set[str] | None
+    _closed: bool
+    _react_meta: dict[str, Any] | None
+    target_name = "jupyter.widget"
+    target_module = None
+    _cross_validation_lock = False
+    cross_validation_lock = contextlib.nullcontext()
+    _trait_validators: tuple[Any, ...] = ()
+
+    def __init__(self, schema: FastWidgetSchema, model_id: str, state: dict[str, Any], kernel: Any, ctx: Any = None, rc: Any = None) -> None:
+        object.__setattr__(self, "_schema", schema)
+        object.__setattr__(self, "_model_id", model_id)
+        object.__setattr__(self, "_state", state)
+        object.__setattr__(self, "_kernel", kernel)
+        object.__setattr__(self, "_ctx_ref", weakref.ref(ctx) if ctx is not None else None)
+        object.__setattr__(self, "_rc", rc)
+        object.__setattr__(self, "_observers", None)
+        object.__setattr__(self, "_events_map", None)
+        object.__setattr__(self, "_hold_sync", 0)
+        object.__setattr__(self, "_pending", None)
+        object.__setattr__(self, "_closed", False)
+        object.__setattr__(self, "_react_meta", None)
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id
+
+    @property
+    def comm_id(self) -> str:
+        return self._model_id
+
+    @property
+    def comm(self) -> DictWidget | None:
+        return None if self._closed else self
+
+    @property
+    def kernel(self) -> Any:
+        return self._kernel
+
+    @property
+    def class_list(self) -> Any:
+        return _vw_mod.ClassList(self)
+
+    def has_trait(self, name: str) -> bool:
+        return name in self._schema.all_names
+
+    def class_trait_names(self) -> list[str]:
+        return list(self._schema.all_names)
+
+    def get_state(self, key: str | None = None, drop_defaults: bool = False) -> dict[str, Any]:
+        sc = self._schema
+        st = self._state
+        keys: Iterable[str] = (key,) if key is not None else sc.sync_names
+        out: dict[str, Any] = {}
+        for name in keys:
+            if name not in sc.sync_set:
+                continue
+            if name in st:
+                val = st[name]
+            elif drop_defaults:
+                continue
+            else:
+                val = sc.defaults.get(name)
+            out[name] = _serialize_prop_value(sc, name, val, self)
+        return out
+
+    def _get_embed_state(self, drop_defaults: bool = False) -> dict[str, Any]:
+        sc = self._schema
+        return {
+            "model_name": sc.defaults.get("_model_name"),
+            "model_module": sc.defaults.get("_model_module"),
+            "model_module_version": sc.defaults.get("_model_module_version"),
+            "state": self.get_state(drop_defaults=drop_defaults),
+        }
+
+    def send(self, content: Any, buffers: Any = None) -> None:
+        """Send a custom widget comm message to the frontend (matching ``Widget.send``)."""
+        k = self._kernel
+        if self._closed or k is None or k.session is None or not k.session.websockets:
+            return
+        msg_data = {"method": "custom", "content": content}
+        if buffers:
+            k.session.send(k.iopub_socket, "comm_msg", content={"comm_id": self._model_id, "data": msg_data}, buffers=buffers)
+            return
+        mid = _next_msg_id()
+        wire = (
+            f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_msg",{_env_prefix(k)}}},'
+            f'"msg_id":"{mid}","msg_type":"comm_msg","parent_header":{{}},'
+            f'"content":{{"data":{json.dumps(msg_data, separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default)},"comm_id":"{self._model_id}"}},'
+            f'"metadata":{{}},"channel":"iopub"}}'
+        )
+        _send_ws_message(k, wire)
+
+    def __getattr__(self, name: str) -> Any:
+        st = self._state
+        if name in st:
+            return st[name]
+        sc = self._schema
+        if name in sc.defaults:
+            v = sc.defaults[name]
+            if type(v) in (list, dict, set):
+                v = v.copy()
+                st[name] = v
+            return v
+        if sc.is_vue_template and name.startswith("vue_"):
+            fn = sc.vue_methods.get(name[4:])
+            if fn is not None:
+                return types.MethodType(fn, self)
+        attr = getattr(sc.cls, name, _MISSING)
+        if attr is not _MISSING and not isinstance(attr, traitlets.TraitType):
+            return attr.__get__(self, sc.cls) if hasattr(attr, "__get__") else attr
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in DictWidget.__slots__:
+            object.__setattr__(self, name, value)
+            return
+        sc = self._schema
+        st = self._state
+        old = st.get(name, sc.defaults.get(name, _MISSING))
+        st[name] = value
+        if _values_equal(old, value):
+            return
+        if self._observers and not _rcore.are_events_supressed():
+            chg = {"name": name, "old": old, "new": value, "owner": self, "type": "change"}
+            for handler in list(self._observers.get(name, ())) + list(self._observers.get(traitlets.All, ())):
+                handler(chg)
+        if name not in sc.sync_set:
+            return
+        if not self._closed:
+            if self._hold_sync > 0:
+                if self._pending is None:
+                    self._pending = set()
+                self._pending.add(name)
+            else:
+                _emit_update(self, (name,))
+
+    @contextlib.contextmanager
+    def hold_sync(self):
+        self._hold_sync += 1
+        try:
+            yield
+        finally:
+            self._hold_sync -= 1
+            if self._hold_sync == 0 and self._pending:
+                keys = self._pending
+                self._pending = None
+                _emit_update(self, keys)
+
+    @contextlib.contextmanager
+    def hold_trait_notifications(self):
+        rc = self._rc
+        if rc is not None:
+            with rc, self.hold_sync():
+                yield
+        else:
+            with self.hold_sync():
+                yield
+
+    def observe(self, handler: Callable, names: Any = traitlets.All, type: str = "change") -> None:
+        if self._observers is None:
+            self._observers = {}
+        keys: list[Any] = [traitlets.All] if names in (None, traitlets.All) else ([names] if isinstance(names, str) else list(names))
+        for k in keys:
+            self._observers.setdefault(k, []).append(handler)
+
+    def unobserve(self, handler: Callable, names: Any = traitlets.All, type: str = "change") -> None:
+        if not self._observers:
+            return
+        keys: list[Any] = [traitlets.All] if names in (None, traitlets.All) else ([names] if isinstance(names, str) else list(names))
+        for k in keys:
+            hs = self._observers.get(k)
+            if hs and handler in hs:
+                hs.remove(handler)
+
+    def on_event(self, event_and_modifiers: str, callback: Callable, remove: bool = False) -> None:
+        if self._events_map is None:
+            self._events_map = {}
+        base_event = event_and_modifiers.split(".")[0]
+        cur_events = list(self._state.get("_events") or ())
+        if remove:
+            cbs = self._events_map.get(event_and_modifiers)
+            if cbs and callback in cbs:
+                cbs.remove(callback)
+                if not cbs:
+                    del self._events_map[event_and_modifiers]
+                    if event_and_modifiers in cur_events:
+                        self._events = [e for e in cur_events if e != event_and_modifiers]
+        else:
+            # Match ipyvue.Events.on_event: replacing the base event drops older modifier variants.
+            stale = [k for k in self._events_map if k.split(".")[0] == base_event and k != event_and_modifiers]
+            for k in stale:
+                del self._events_map[k]
+            cbs = self._events_map.setdefault(event_and_modifiers, [])
+            if callback not in cbs:
+                cbs.append(callback)
+            new_events = [e for e in cur_events if e not in stale]
+            if event_and_modifiers not in new_events:
+                new_events.append(event_and_modifiers)
+            if new_events != cur_events:
+                self._events = new_events
+
+    def fire_event(self, event: str, data: Any = None) -> None:
+        """Programmatically dispatch a registered ipyvue event (used by Python-side tests)."""
+        if not self._events_map:
+            return
+        base_event = event.split(".")[0]
+        for key, cbs in list(self._events_map.items()):
+            if key == event or key.split(".")[0] == base_event:
+                for cb in list(cbs):
+                    cb(self, event, data)
+
+    def click(self) -> None:
+        self.fire_event("click", None)
+
+    def handle_msg(self, msg: dict[str, Any]) -> None:
+        data = msg.get("content", {}).get("data", {})
+        buffers = msg.get("buffers") or []
+        method = data.get("method")
+        rc = self._rc
+        cm = rc if rc is not None else contextlib.nullcontext()
+        if method == "update":
+            state_update = data.get("state", {})
+            if not state_update:
+                return
+            sc = self._schema
+            from_json_map = sc.custom_from_json
+            changed_keys: list[str] = []
+            with cm, self.hold_sync():
+                for k, raw_v in state_update.items():
+                    if k not in sc.sync_set:
+                        continue
+                    v = from_json_map[k](raw_v, self) if (from_json_map and k in from_json_map) else raw_v
+                    cls = sc.cls
+                    trait = getattr(cls, k, None) if cls is not None else None
+                    if isinstance(trait, traitlets.TraitType):
+                        try:
+                            v = trait._validate(self, v)
+                        except (traitlets.TraitError, TypeError, ValueError):
+                            logger.warning("Ignoring invalid frontend value for %s.%s", cls.__name__, k)
+                            continue
+                    old = self._state.get(k, sc.defaults.get(k, _MISSING))
+                    if _values_equal(old, v):
+                        continue
+                    self._state[k] = v
+                    changed_keys.append(k)
+                    if self._observers and not _rcore.are_events_supressed():
+                        chg = {"name": k, "old": old, "new": v, "owner": self, "type": "change"}
+                        for handler in list(self._observers.get(k, ())) + list(self._observers.get(traitlets.All, ())):
+                            handler(chg)
+            # When multiple clients (e.g. a popout window) share this kernel, broadcast frontend changes.
+            k_obj = self._kernel
+            if changed_keys and k_obj is not None and k_obj.session is not None and len(k_obj.session.websockets) > 1:
+                _emit_update(self, changed_keys)
+        elif method == "request_state":
+            _emit_full_state(self)
+        elif method == "custom":
+            c = data.get("content", {})
+            ev = c.get("event")
+            if ev is not None:
+                with cm:
+                    if self._events_map:
+                        base_ev = ev.split(".")[0] if isinstance(ev, str) else ev
+                        matched = self._events_map.get(ev)
+                        if matched is None and isinstance(ev, str):
+                            for key, cbs in list(self._events_map.items()):
+                                if key.split(".")[0] == base_ev:
+                                    matched = cbs
+                                    break
+                        if matched:
+                            for cb in list(matched):
+                                _invoke_event_callback(cb, self, ev, c.get("data"), buffers)
+                            return
+                    if self._schema.is_vue_template and ev in self._schema.vue_methods:
+                        fn = self._schema.vue_methods[ev]
+                        if buffers:
+                            fn(self, c.get("data", {}), buffers)
+                        else:
+                            fn(self, c.get("data", {}))
+
+    def handle_close(self, msg: Any = None) -> None:
+        self.close(send_wire=False)
+
+    def close(self, send_wire: bool = True) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        ctx = self._ctx_ref() if self._ctx_ref is not None else _get_current_context_safe()
+        if ctx is not None:
+            ctx.widgets.pop(self._model_id, None)
+        k = self._kernel
+        if k is not None and k.comm_manager is not None:
+            k.comm_manager.comms.pop(self._model_id, None)
+        if send_wire and k is not None and k.session is not None and k.session.websockets:
+            _emit_close(k, self._model_id)
+        self._state.clear()
+        self._observers = None
+        self._events_map = None
+        self._kernel = None
+        self._ctx_ref = None
+        self._rc = None
+
+
+def _emit_full_state(w: DictWidget) -> None:
+    k = w._kernel
+    if k is None or k.session is None or not k.session.websockets:
+        return
+    state = w.get_state(drop_defaults=False)
+    mid = _next_msg_id()
+    msg = (
+        f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_msg",{_env_prefix(k)}}},'
+        f'"msg_id":"{mid}","msg_type":"comm_msg","parent_header":{{}},'
+        f'"content":{{"data":{{"method":"update","state":{json.dumps(state, separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default)},"buffer_paths":[]}},"comm_id":"{w._model_id}"}},'
+        f'"metadata":{{}},"channel":"iopub"}}'
+    )
+    _send_ws_message(k, msg)
+
+
+def _emit_update(w: DictWidget, keys: Iterable[str]) -> None:
+    k = w._kernel
+    if k is None or k.session is None or not k.session.websockets:
+        return
+    sc = w._schema
+    parts = [f'"{n}":{_encode_val(sc, n, w._state.get(n, sc.defaults.get(n)), w)}' for n in keys if n in sc.sync_set]
+    if not parts:
+        return
+    body = ",".join(parts)
+    mid = _next_msg_id()
+    msg = (
+        f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_msg",{_env_prefix(k)}}},'
+        f'"msg_id":"{mid}","msg_type":"comm_msg","parent_header":{{}},'
+        f'"content":{{"data":{{"method":"update","state":{{{body}}},"buffer_paths":[]}},"comm_id":"{w._model_id}"}},'
+        f'"metadata":{{}},"channel":"iopub"}}'
+    )
+    _send_ws_message(k, msg)
+
+
+def _emit_close(k: Any, cid: str) -> None:
+    mid = _next_msg_id()
+    msg = (
+        f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_close",{_env_prefix(k)}}},'
+        f'"msg_id":"{mid}","msg_type":"comm_close","parent_header":{{}},'
+        f'"content":{{"data":{{}},"comm_id":"{cid}"}},"metadata":{{}},"channel":"iopub"}}'
+    )
+    _send_ws_message(k, msg)
+
+
+def _get_current_context_safe() -> Any | None:
+    if hasattr(_kc, "_get_current_context_or_none"):
+        return _kc._get_current_context_or_none()
+    try:
+        return _kc.get_current_context()
+    except RuntimeError:
+        return None
+
+
+def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> DictWidget | None:
+    ctx = _get_current_context_safe()
+    if ctx is None:
+        return None
+    kernel = ctx.kernel
+    if kernel is None:
+        return None
+    sc = get_schema(cls)
+    state = dict(kwargs)
+    if sc.is_vue_template and sc.template_abs_path and "template" not in state:
+        tw = ctx.templates.get(sc.template_abs_path)
+        if tw is None:
+            if _settings.main.mode != "production":
+                # In development mode, delegate to patched get_template so reload.watch_file registers.
+                tw = _tpl_mod.get_template(sc.template_abs_path)
+            else:
+                if sc._tpl_content is None:
+                    with open(sc.template_abs_path, encoding="utf-8") as f:
+                        sc._tpl_content = f.read()
+                tw = create_dict_widget(_tpl_mod.Template, {"template": sc._tpl_content}, rc=rc)
+                if tw is not None:
+                    ctx.templates[sc.template_abs_path] = tw
+        if tw is not None:
+            state["template"] = tw
+
+    cid = _next_widget_id()
+    w = DictWidget(sc, cid, state, kernel, ctx=ctx, rc=rc)
+    ctx.widgets[cid] = w
+    if kernel.comm_manager is not None:
+        kernel.comm_manager.comms[cid] = w
+    if kernel.session is not None and kernel.session.websockets:
+        passed = frozenset(k for k in state if k in sc.sync_set)
+        parts = [f'"{k}":{_encode_val(sc, k, state[k], w)}' for k in passed]
+        joined_parts = ",".join(parts)
+        tail = sc.get_tail(passed, trimmed=True)
+        body = (joined_parts + "," + tail) if (joined_parts and tail) else (joined_parts or tail)
+        mid = _next_msg_id()
+        msg = (
+            f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_open",{_env_prefix(kernel)}}},'
+            f'"msg_id":"{mid}","msg_type":"comm_open","parent_header":{{}},'
+            f'"content":{{"data":{{"state":{{{body}}},"buffer_paths":[]}},'
+            f'"comm_id":"{cid}","target_name":"jupyter.widget","target_module":null}},'
+            f'"metadata":{{"version":"2.1.0"}},"channel":"iopub"}}'
+        )
+        _send_ws_message(kernel, msg)
+    return w
+
+
+class FastWidgetAdapter:
+    """``reacton.core.WidgetAdapter`` implementation backed by ``DictWidget``."""
+
+    def create_widget(self, el: Any, kwargs: dict[str, Any]) -> tuple[Any, set[str]] | None:
+        if _settings.server.widget_backend != "fast":
+            return None
+        cls = el.component.widget
+        if not is_eligible(cls):
+            return None
+        # Fall back to stock widget if dynamic `components` or binary values are passed in kwargs.
+        if kwargs.get("components"):
+            return None
+        for val in kwargs.values():
+            if isinstance(val, (bytes, bytearray, memoryview)):
+                return None
+        sc = get_schema(cls)
+        normal_kwargs: dict[str, Any] = {}
+        listeners: dict[str, Any] = {}
+        all_names = sc.all_names
+        for name, value in kwargs.items():
+            if name.startswith("on_") and name not in all_names:
+                listeners[name] = value
+            else:
+                normal_kwargs[name] = value
+        rc = _rcore.get_render_context(required=True)
+        w = create_dict_widget(cls, normal_kwargs, rc=rc)
+        if w is None:
+            return None
+        if el._meta:
+            w._react_meta = dict(el._meta)
+        for name, callback in listeners.items():
+            if callback is not None:
+                el._add_widget_event_listener(w, name, callback)
+        return w, set()
+
+    def owns_widget(self, widget: Any) -> bool:
+        return type(widget) is DictWidget
+
+    def update_widget(self, el: Any, widget: Any, el_prev: Any, kwargs: dict[str, Any]) -> None:
+        sc = widget._schema
+        all_names = sc.all_names
+        with widget.hold_sync(), _rcore.suppress_events():
+            for name, value in kwargs.items():
+                if name.startswith("on_") and name not in all_names:
+                    el._update_widget_event_listener(widget, name, value, el_prev.kwargs.get(name))
+                else:
+                    setattr(widget, name, value)
+            dropped = set(el_prev.kwargs) - set(el.kwargs)
+            if dropped:
+                traits = sc.cls.class_traits()
+                for name in dropped:
+                    if name.startswith("on_") and name not in all_names:
+                        el._remove_widget_event_listener(widget, name, el_prev.kwargs[name])
+                    elif name in traits:
+                        setattr(widget, name, traits[name].default())
+
+    def cleanup_callbacks(self, el: Any, widget: Any) -> None:
+        all_names = widget._schema.all_names
+        for name, value in el.kwargs.items():
+            if name.startswith("on_") and name not in all_names and value is not None:
+                el._remove_widget_event_listener(widget, name, value)
+
+    def close_widget(self, el: Any, widget: Any) -> None:
+        widget.close()
+
+    def render_scope(self, rc: Any) -> contextlib.AbstractContextManager[None]:
+        return contextlib.nullcontext()
+
+
+_adapter = FastWidgetAdapter()
+
+
+def install() -> None:
+    """Install ``DictWidget`` serialization/validation shims and Reacton adapter."""
+    global _INSTALLED
+    if _INSTALLED:
+        return
+    _INSTALLED = True
+
+    _iw.widget_serialization["to_json"] = _fast_to_json
+    _iw._widget_to_json = _fast_to_json
+    for container_cls in (ipywidgets.Box, _vw_mod.VueWidget, _vtw_mod.VueTemplate):
+        for trait_name in ("children", "v_slots", "_component_instances", "layout", "template"):
+            trait = container_cls.class_traits().get(trait_name)
+            if trait is not None and trait.metadata.get("to_json") is _STOCK_WIDGET_TO_JSON:
+                trait.metadata["to_json"] = _fast_to_json
+
+    orig_iv = traitlets.Instance.validate
+
+    def _fast_instance_validate(self, obj, value):
+        if type(value) is DictWidget and isinstance(self.klass, type) and issubclass(value._schema.cls, self.klass):
+            return value
+        return orig_iv(self, obj, value)
+
+    traitlets.Instance.validate = _fast_instance_validate  # type: ignore[method-assign]
+
+    if hasattr(_rcore, "set_widget_adapter"):
+        _rcore.set_widget_adapter(_adapter)
+    else:
+        # Compatibility shim for reacton versions prior to WidgetAdapter support.
+        orig_create = _rcore.Element._create_widget
+        orig_update = _rcore.Element._update_widget
+        orig_cleanup = _rcore.Element._cleanup_callbacks
+        orig_close = _rcore.Element._close_widget
+
+        def _shim_create(self, kwargs):
+            res = _adapter.create_widget(self, kwargs)
+            if res is not None:
+                return res
+            return orig_create(self, kwargs)
+
+        def _shim_update(self, widget, el_prev, kwargs):
+            if _adapter.owns_widget(widget):
+                _adapter.update_widget(self, widget, el_prev, kwargs)
+                return
+            orig_update(self, widget, el_prev, kwargs)
+
+        def _shim_cleanup(self, widget):
+            if _adapter.owns_widget(widget):
+                _adapter.cleanup_callbacks(self, widget)
+                return
+            orig_cleanup(self, widget)
+
+        def _shim_close(self, widget):
+            if _adapter.owns_widget(widget):
+                _adapter.close_widget(self, widget)
+                return
+            orig_close(self, widget)
+
+        _rcore.Element._create_widget = _shim_create  # type: ignore[method-assign]
+        _rcore.Element._update_widget = _shim_update  # type: ignore[method-assign]
+        _rcore.Element._cleanup_callbacks = _shim_cleanup  # type: ignore[method-assign]
+        _rcore.Element._close_widget = _shim_close  # type: ignore[method-assign]
