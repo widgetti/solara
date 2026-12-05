@@ -54,14 +54,44 @@ import os
 import socket
 import threading
 import time
+import zlib
 from typing import Any, Callable, Deque, List, Optional, Tuple
 
 logger = logging.getLogger("solara.server.sync_ws_write")
 
 _unavailable_logged = False
 
+# Single-frame data payloads smaller than this threshold are sent uncompressed
+# (RSV1=0, permitted by RFC 7692 §7.2.3.1) to skip zlib overhead on tiny frames.
+_DEFLATE_MIN_BYTES = 512
+
 # what we read from or replace on the protocol object (websockets.legacy 10 to 16 have them)
 _PROTOCOL_ATTRIBUTES = ("loop", "connection_lost_waiter", "_drain", "is_client", "extensions")
+
+
+def _tune_permessage_deflate(extensions: Any) -> None:
+    """Switch negotiated PerMessageDeflate extensions to Z_BEST_SPEED (level 1).
+
+    Called at connection setup before the first data frame is encoded so that
+    sliding-window state (when local_no_context_takeover is False) starts clean.
+    """
+    if not extensions:
+        return
+    for ext in extensions:
+        if getattr(ext, "name", None) != "permessage-deflate":
+            continue
+        if getattr(ext, "_solara_deflate_tuned", False):
+            continue
+        compress_settings = dict(getattr(ext, "compress_settings", None) or {})
+        if compress_settings.get("level") == zlib.Z_BEST_SPEED:
+            ext._solara_deflate_tuned = True
+            continue
+        compress_settings["level"] = zlib.Z_BEST_SPEED
+        ext.compress_settings = compress_settings
+        if not getattr(ext, "local_no_context_takeover", True) and hasattr(ext, "encoder"):
+            wbits = getattr(ext, "local_max_window_bits", 15)
+            ext.encoder = zlib.compressobj(wbits=-wbits, **compress_settings)
+        ext._solara_deflate_tuned = True
 
 
 def _log_unavailable_once(reason: str) -> None:
@@ -116,7 +146,9 @@ class SyncFrameWriter:
         self._Frame = Frame
         self._OP_TEXT = Opcode.TEXT
         self._OP_BINARY = Opcode.BINARY
+        self._DATA_OPCODES = (Opcode.TEXT, Opcode.BINARY)
         self.protocol = protocol
+        _tune_permessage_deflate(protocol.extensions)
         # Our own fd for the socket. asyncio closes its fd when the connection ends,
         # and the OS gives that number to the next socket or file this process opens.
         # A thread that still writes to the old number would write into that one.
@@ -215,10 +247,23 @@ class SyncFrameWriter:
             logger.exception("could not start a thread to write websocket frames")
             self._write_loop_frames(written)
 
+    def _extensions_for_frame(self, fin: bool, opcode: int, data: bytes) -> Any:
+        exts = self.protocol.extensions
+        if not exts:
+            return exts
+        # RFC 7692 §7.2.3.1 allows sending individual complete data messages
+        # uncompressed (RSV1=0); never bypass on fragmented or continuation frames.
+        if fin and opcode in self._DATA_OPCODES and len(data) < _DEFLATE_MIN_BYTES:
+            if len(exts) == 1 and getattr(exts[0], "name", None) == "permessage-deflate":
+                return None
+            return [e for e in exts if getattr(e, "name", None) != "permessage-deflate"] or None
+        return exts
+
     def _write_now_locked(self, frame: Any) -> Optional[bytes]:
         """Write a frame as far as the socket takes it without waiting, and return the rest."""
         chunks: List[bytes] = []
-        frame.write(chunks.append, mask=self.protocol.is_client, extensions=self.protocol.extensions)
+        exts = self._extensions_for_frame(frame.fin, frame.opcode, frame.data)
+        frame.write(chunks.append, mask=self.protocol.is_client, extensions=exts)
         view = memoryview(b"".join(chunks))
         while view:
             try:
@@ -262,7 +307,7 @@ class SyncFrameWriter:
                 if not self._loop_frames:
                     return
                 fin, opcode, data = self._loop_frames.popleft()
-            self._Frame(fin, opcode, data).write(self._os_write, mask=self.protocol.is_client, extensions=self.protocol.extensions)
+            self._write_frame_locked(self._Frame(fin, opcode, data))
 
     # -- replaces protocol._drain ------------------------------------------------
     async def _drain(self) -> None:
@@ -307,7 +352,11 @@ class SyncFrameWriter:
         frame = self._Frame(fin, opcode, data)
         with self.lock:
             self._write_pending_locked()  # what the event loop sent before us goes first
-            frame.write(self._os_write, mask=self.protocol.is_client, extensions=self.protocol.extensions)
+            self._write_frame_locked(frame)
+
+    def _write_frame_locked(self, frame: Any) -> None:
+        exts = self._extensions_for_frame(frame.fin, frame.opcode, frame.data)
+        frame.write(self._os_write, mask=self.protocol.is_client, extensions=exts)
 
     def _os_write(self, data: bytes) -> None:
         view = memoryview(data)

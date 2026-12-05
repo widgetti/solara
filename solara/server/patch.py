@@ -676,16 +676,21 @@ def patch():
     closed_ids = set()
     closed_stack: Dict[int, str] = {}
 
+    from ipyvue.ForceLoad import force_load_instance
+    import solara.comm
+
+    DummyComm = solara.comm.DummyComm
+
     def model_id_debug(self: ipywidgets.widgets.widget.Widget):
-        from ipyvue.ForceLoad import force_load_instance
+        comm = self.comm
+        if comm is not None and not isinstance(comm, DummyComm):
+            return comm.comm_id
 
-        import solara.comm
-
-        if self.comm is None and id(self) in closed_ids and id(self) in closed_stack:
+        if comm is None and id(self) in closed_ids and id(self) in closed_stack:
             raise RuntimeError(f"Widget {type(self)} has been closed, the stacktrace when the widget was closed is:\n{closed_stack[id(self)]}")
 
-        if self.comm is None or isinstance(self.comm, solara.comm.DummyComm) and force_load_instance.comm is not self.comm:
-            stack = solara.comm.orphan_comm_stacks.get(self.comm)
+        if comm is None or isinstance(comm, DummyComm) and force_load_instance.comm is not comm:
+            stack = solara.comm.orphan_comm_stacks.get(comm)
             if stack:
                 raise RuntimeError(
                     "Widget has no comm, you are probably using a widget that was created at app startup, the stacktrace when the widget was created is:\n"
@@ -694,7 +699,7 @@ def patch():
             else:
                 raise RuntimeError("Widget has no comm, you are probably using a widget that was closed. The widget is:\n" + repr(self))
 
-        return self.comm.comm_id
+        return comm.comm_id
 
     ipywidgets.widget.Widget.model_id = property(model_id_debug)
 
