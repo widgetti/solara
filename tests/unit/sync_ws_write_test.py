@@ -6,6 +6,7 @@ import socket
 import threading
 import time
 import unittest.mock
+import zlib
 
 import pytest
 
@@ -295,3 +296,104 @@ def test_find_protocol_unwraps_closures():
     wrapped = middleware_wrap(middleware_wrap(bound))
     assert _find_websockets_protocol(wrapped) is protocol
     assert _find_websockets_protocol(middleware_wrap(asgi_send)) is None
+
+
+@fd_writes
+@pytest.mark.parametrize("no_context_takeover", [False, True])
+def test_permessage_deflate_tuned_and_small_frame_bypass(no_context_takeover):
+    from websockets.extensions.permessage_deflate import PerMessageDeflate
+    from websockets.frames import Opcode
+    from websockets.legacy.framing import Frame
+
+    async def run():
+        server_sock, client_sock = socket.socketpair()
+        server_sock.setblocking(False)
+        client_sock.setblocking(False)
+        loop = asyncio.get_running_loop()
+
+        server_ext = PerMessageDeflate(
+            remote_no_context_takeover=no_context_takeover,
+            local_no_context_takeover=no_context_takeover,
+            remote_max_window_bits=15,
+            local_max_window_bits=15,
+        )
+        client_ext = PerMessageDeflate(
+            remote_no_context_takeover=no_context_takeover,
+            local_no_context_takeover=no_context_takeover,
+            remote_max_window_bits=15,
+            local_max_window_bits=15,
+        )
+        protocol = FakeProtocol(loop, server_sock)
+        protocol.extensions = [server_ext]
+        writer = SyncFrameWriter(protocol, server_sock)
+        assert server_ext.compress_settings["level"] == zlib.Z_BEST_SPEED
+
+        payloads = [
+            "tiny-1",  # < 512 B -> RSV1=0
+            "large-1:" + ("abcdef0123456789" * 64),  # >= 512 B -> RSV1=1
+            "tiny-2",  # < 512 B between compressed frames -> RSV1=0
+            "large-2:" + "".join(f"{i:04x}-" for i in range(900)),  # > 2 KB compressed -> memoryview path
+        ]
+
+        def send_all():
+            for p in payloads:
+                writer.send_text(p)
+
+        t = threading.Thread(target=send_all)
+        t.start()
+
+        reader = asyncio.StreamReader()
+        read_proto = asyncio.StreamReaderProtocol(reader)
+        transport, _ = await loop.create_connection(lambda: read_proto, sock=client_sock)
+        try:
+            rsv1_flags = []
+            orig_decode = client_ext.decode
+
+            def recording_decode(frame, *args, **kwargs):
+                rsv1_flags.append(frame.rsv1)
+                return orig_decode(frame, *args, **kwargs)
+
+            client_ext.decode = recording_decode  # type: ignore[method-assign]
+            decoded = []
+            for _ in payloads:
+                frame = await Frame.read(reader.readexactly, mask=False, extensions=[client_ext])
+                assert frame.opcode == Opcode.TEXT
+                decoded.append(frame.data.decode())
+            assert rsv1_flags == [False, True, False, True]
+            assert decoded == payloads
+        finally:
+            t.join(timeout=5)
+            transport.close()
+            server_sock.close()
+            protocol.connection_lost_waiter.set_result(None)
+            await asyncio.sleep(0)
+
+    asyncio.run(run())
+
+
+@fd_writes
+def test_fragmented_small_frame_does_not_bypass_deflate():
+    from websockets.extensions.permessage_deflate import PerMessageDeflate
+    from websockets.frames import Opcode
+
+    async def run():
+        server_sock, client_sock = socket.socketpair()
+        server_sock.setblocking(False)
+        client_sock.setblocking(False)
+        loop = asyncio.get_running_loop()
+        ext = PerMessageDeflate(False, False, 15, 15)
+        protocol = FakeProtocol(loop, server_sock)
+        protocol.extensions = [ext]
+        writer = SyncFrameWriter(protocol, server_sock)
+        try:
+            assert writer._extensions_for_frame(True, Opcode.TEXT, b"small") is None
+            assert writer._extensions_for_frame(False, Opcode.TEXT, b"small") is protocol.extensions
+            assert writer._extensions_for_frame(True, Opcode.CONT, b"small") is protocol.extensions
+            assert writer._extensions_for_frame(True, Opcode.TEXT, b"x" * 512) is protocol.extensions
+        finally:
+            server_sock.close()
+            client_sock.close()
+            protocol.connection_lost_waiter.set_result(None)
+            await asyncio.sleep(0)
+
+    asyncio.run(run())
