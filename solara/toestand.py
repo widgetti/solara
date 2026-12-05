@@ -60,13 +60,14 @@ class ThreadLocal(threading.local):
 
     def __init__(self):
         # Per-thread stack of active auto-subscribe entries, innermost last:
-        # (prev_reactive_used, prev_reactive_watch, manager, run_set)
+        # (prev_reactive_used, prev_reactive_watch, manager, run_set, run_seq)
         self.auto_subscribe_stack: List[
             Tuple[
                 Optional[Set["ValueBase"]],
                 Optional[Callable[["ValueBase"], None]],
                 "AutoSubscribeContextManagerBase",
                 Set["ValueBase"],
+                int,
             ]
         ] = []
 
@@ -201,8 +202,9 @@ class ValueBase(Generic[T]):
         self.merge = merge
         self.equals = equals
         # leaf lock guarding self.listeners and self.listeners2; never held across
-        # callbacks or user __hash__/__eq__ (entries use _ListenerEntry identity)
-        self._listeners_lock = threading.Lock()
+        # callbacks or user __hash__/__eq__ (entries use _ListenerEntry identity).
+        # Reentrant so a GC finalizer (__del__) that unsubscribes on this thread cannot deadlock.
+        self._listeners_lock = threading.RLock()
         self.listeners: Dict[str, Set[Tuple[Callable[[T], None], Optional[ContextManager]]]] = defaultdict(set)
         self.listeners2: Dict[str, Set[Tuple[Callable[[T, T], None], Optional[ContextManager]]]] = defaultdict(set)
 
@@ -391,15 +393,17 @@ class ValueBase(Generic[T]):
             kernel_context.on_close(report)
         return leak_check
 
+    def _copy_listeners(self, listeners: Dict[str, Set[Any]], scope_id: str) -> Set[Any]:
+        with self._listeners_lock:
+            return set(listeners.get(scope_id, ()))
+
     def fire(self, new: T, old: T):
         logger.info("value change from %s to %s, will fire events", old, new)
         scope_id = self._get_scope_key()
-        # .get instead of indexing: these are defaultdicts, and indexing would
-        # permanently materialize an empty set for every kernel that ever fires,
-        # growing the dicts by one entry per kernel for the process lifetime
-        with self._listeners_lock:
-            contexts = {context for _, context in self.listeners.get(scope_id, ())}
-            contexts.update(context for _, context in self.listeners2.get(scope_id, ()))
+        # Copy under _listeners_lock and filter outside: Context.__hash__/__eq__ run Python
+        # code (where GC finalizers can mutate listeners) and .get avoids defaultdict growth.
+        contexts = {context for _, context in self._copy_listeners(self.listeners, scope_id)}
+        contexts.update(context for _, context in self._copy_listeners(self.listeners2, scope_id))
         if contexts:
             # Listener callbacks (and synchronous renders or effects triggered by
             # Context.__exit__) must not register their reads on the caller's
@@ -412,22 +416,12 @@ class ValueBase(Generic[T]):
             try:
                 for context in contexts:
                     with context or nullcontext():
-                        with self._listeners_lock:
-                            listeners_for_ctx = [listener for listener, context_listener in self.listeners.get(scope_id, ()) if context == context_listener]
-                        try:
-                            for listener in listeners_for_ctx:
+                        for listener, listener_context in self._copy_listeners(self.listeners, scope_id):
+                            if listener_context == context:
                                 listener(new)
-                        finally:
-                            # Release snapshot references outside _listeners_lock so any listener
-                            # finalizer (__del__) cannot re-enter subscribe() while holding the lock.
-                            listeners_for_ctx = []
-                        with self._listeners_lock:
-                            listeners2_for_ctx = [listener2 for listener2, context_listener in self.listeners2.get(scope_id, ()) if context == context_listener]
-                        try:
-                            for listener2 in listeners2_for_ctx:
+                        for listener2, listener_context in self._copy_listeners(self.listeners2, scope_id):
+                            if listener_context == context:
                                 listener2(new, old)
-                        finally:
-                            listeners2_for_ctx = []
             finally:
                 thread_local.reactive_used = prev_reactive_used
                 thread_local.reactive_watch = prev_reactive_watch
@@ -1315,9 +1309,14 @@ class AutoSubscribeContextManagerBase:
         self._lock = threading.Lock()
         # active runs keyed by id(run_set); mutated only under self._lock
         self._runs: Dict[int, Set[ValueBase]] = {}
-        # dependencies of the last run that completed without raising; used to preserve
-        # recovery subscriptions on a failing run without accumulating stale failed runs
+        # dependencies of the newest run (by start order) that completed without raising;
+        # kept on failing or older overlapping runs so changes still trigger a recompute
         self._last_succeeded: Set[ValueBase] = set()
+        self._last_succeeded_seq = 0
+        # dependencies of the newest (by start order) run that exited, failed or not
+        self._latest: Set[ValueBase] = set()
+        self._latest_seq = 0
+        self._seq = 0
         self._closed = False
 
     def unsubscribe_all(self):
@@ -1328,6 +1327,7 @@ class AutoSubscribeContextManagerBase:
             self.subscribed = {}
             self._runs.clear()
             self._last_succeeded = set()
+            self._latest = set()
             self.reactive_used = None
         for unsubscribe in subscribed.values():
             unsubscribe()
@@ -1364,17 +1364,19 @@ class AutoSubscribeContextManagerBase:
 
     def __enter__(self):
         run_set: Set[ValueBase] = set()
-        thread_local.auto_subscribe_stack.append((thread_local.reactive_used, thread_local.reactive_watch, self, run_set))
-        thread_local.reactive_watch = self.add
         reactive_used: Set[ValueBase] = set()
-        thread_local.reactive_used = reactive_used
         with self._lock:
+            self._seq += 1
+            seq = self._seq
             if not self._closed:
                 self._runs[id(run_set)] = run_set
                 self.reactive_used = reactive_used
+        thread_local.auto_subscribe_stack.append((thread_local.reactive_used, thread_local.reactive_watch, self, run_set, seq))
+        thread_local.reactive_watch = self.add
+        thread_local.reactive_used = reactive_used
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        prev_used, prev_watch, mgr, run_set = thread_local.auto_subscribe_stack.pop()
+        prev_used, prev_watch, mgr, run_set, seq = thread_local.auto_subscribe_stack.pop()
         assert mgr is self
         thread_local.reactive_used = prev_used
         thread_local.reactive_watch = prev_watch
@@ -1382,17 +1384,14 @@ class AutoSubscribeContextManagerBase:
             self._runs.pop(id(run_set), None)
             if self._closed:
                 return
-            # what a run still in progress read so far may not be dropped, it would lose its
-            # subscription. The last run to finish removes what it did not read itself.
-            if exc_type is None:
-                self._last_succeeded = run_set
-                active_sets = (run_set, *self._runs.values())
-                still_used = run_set.union(*self._runs.values())
-            else:
-                # On a failing run, keep the last successful run's dependencies so changes can
-                # still trigger recovery, while pruning stale subscriptions from earlier failures.
-                active_sets = (run_set, self._last_succeeded, *self._runs.values())
-                still_used = run_set.union(self._last_succeeded, *self._runs.values())
+            if exc_type is None and seq > self._last_succeeded_seq:
+                self._last_succeeded_seq, self._last_succeeded = seq, run_set
+            if seq > self._latest_seq:
+                self._latest_seq, self._latest = seq, run_set
+            # keep what still-running runs read, plus the newest succeeded and the newest exited run:
+            # an older or failing run that exits last must not prune them
+            active_sets = (run_set, self._last_succeeded, self._latest, *self._runs.values())
+            still_used = set().union(*active_sets)
             removed = [
                 reactive
                 for reactive in self.subscribed
