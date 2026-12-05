@@ -40,9 +40,37 @@ logger = logging.getLogger("solara.server.app")
 
 class Local(threading.local):
     kernel_context_stack: Optional[List[Optional["VirtualKernelContext"]]] = None
+    thread: Optional[threading.Thread] = None
+    thread_name: Optional[str] = None
+    thread_ident: Optional[int] = None
+    thread_key: Optional[str] = None
 
 
 local = Local()
+
+
+def _get_cached_thread_key() -> str:
+    thread = local.thread
+    if (
+        thread is not None
+        and thread._name == local.thread_name  # type: ignore
+        and thread._ident == local.thread_ident  # type: ignore
+        and threading.get_ident() == local.thread_ident
+    ):
+        assert local.thread_key is not None
+        return local.thread_key
+    thread = threading.current_thread()
+    name = thread._name  # type: ignore
+    ident = thread._ident  # type: ignore
+    key = name + str(ident)
+    # Never cache a throw-away _DummyThread created before Thread._bootstrap_inner registers the thread.
+    if not isinstance(thread, threading._DummyThread):  # type: ignore[attr-defined]
+        local.thread = thread
+        local.thread_name = name
+        local.thread_ident = ident
+        local.thread_key = key
+    return key
+
 
 # websocket close code sent when a reconnect brings a different session id (cookie lost or changed).
 # The client (main-vuetify.js, SESSION_LOST_CLOSE_CODE) stops reconnecting when it sees it.
@@ -648,11 +676,10 @@ def get_current_thread_key() -> str:
         else:
             raise RuntimeError("No threading support, and no contextvars support (Python 3.6 is not supported for this)")
     else:
-        thread = threading.current_thread()
-        key = get_thread_key(thread)
+        key = _get_cached_thread_key()
         # this signals we are using `async with context`, which means we are interested in task-local context
         stack = async_stack.get()
-        if stack is not None and len(stack) > 0:
+        if stack:
             current_task = asyncio.current_task()
             if current_task is not None:
                 task_key = current_task.get_name()
@@ -678,12 +705,24 @@ def clear_context_for_thread(thread: threading.Thread):
     current_context.pop(key, None)
 
 
+def _get_current_context_or_none() -> Optional[VirtualKernelContext]:
+    if solara.server.settings.kernel.threaded and not async_stack.get():
+        return current_context.get(_get_cached_thread_key())
+    try:
+        key = get_current_thread_key()
+    except RuntimeError:
+        return None
+    return current_context.get(key)
+
+
 def has_current_context() -> bool:
-    thread_key = get_current_thread_key()
-    return (thread_key in current_context) and (current_context[thread_key] is not None)
+    return _get_current_context_or_none() is not None
 
 
 def get_current_context() -> VirtualKernelContext:
+    context = _get_current_context_or_none()
+    if context is not None:
+        return context
     thread_key = get_current_thread_key()
     if thread_key not in current_context:
         raise RuntimeError(
@@ -706,11 +745,7 @@ def set_current_context(context: Optional[VirtualKernelContext]):
 
 @contextlib.contextmanager
 def without_context():
-    context = None
-    try:
-        context = get_current_context()
-    except RuntimeError:
-        pass
+    context = _get_current_context_or_none()
     thread_key = get_current_thread_key()
     current_context[thread_key] = None
     try:

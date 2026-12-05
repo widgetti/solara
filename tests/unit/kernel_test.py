@@ -1,6 +1,10 @@
+import asyncio
+import gc
 import json
+import threading
+import weakref
 from datetime import datetime
-from typing import List
+from typing import Any, List
 from unittest.mock import Mock
 
 import pytest
@@ -240,3 +244,103 @@ def test_late_display_and_print_after_kernel_close(no_kernel_context):
     assert not thread.is_alive()
     assert errors == []
     assert thread_errors == []
+
+
+def test_kernel_context_tls_coherence_across_threads_and_async(no_kernel_context):
+    import solara
+    from solara.server import kernel as kernel_mod
+    from solara.server import kernel_context
+
+    ctx1 = kernel_context.VirtualKernelContext(id="tls-1", kernel=kernel_mod.Kernel(), session_id="tls-s1")
+    ctx2 = kernel_context.VirtualKernelContext(id="tls-2", kernel=kernel_mod.Kernel(), session_id="tls-s2")
+    r = solara.reactive(10)
+
+    # Nested sync contexts, without_context, and Reactive.value / peek fast path
+    with ctx1:
+        assert kernel_context.get_current_context() is ctx1
+        assert r.value == 10
+        r.value = 11
+        assert r.value == 11
+        assert r.peek() == 11
+        with ctx2:
+            assert kernel_context.get_current_context() is ctx2
+            assert r.value == 10
+            r.value = 22
+            assert r.value == 22
+        assert kernel_context.get_current_context() is ctx1
+        assert r.value == 11
+        with kernel_context.without_context():
+            assert not kernel_context.has_current_context()
+        assert kernel_context.get_current_context() is ctx1
+
+    # Cross-thread set_context_for_thread / clear_context_for_thread invalidation
+    seen: List[Any] = []
+    ready = threading.Event()
+    proceed = threading.Event()
+
+    def worker():
+        seen.append(kernel_context.has_current_context())
+        ready.set()
+        proceed.wait(5)
+        seen.append(kernel_context.get_current_context() if kernel_context.has_current_context() else None)
+
+    t = threading.Thread(target=worker)
+    t.current_context = None  # type: ignore
+    t.start()
+    ready.wait(5)
+    kernel_context.set_context_for_thread(ctx1, t)
+    proceed.set()
+    t.join(5)
+    kernel_context.clear_context_for_thread(t)
+    assert seen == [False, ctx1]
+
+    # Async tasks interleaving `async with ctx` on the same event-loop thread
+    async def check_async(first_ctx, second_ctx):
+        async def task_fn(ctx, expected):
+            async with ctx:
+                await asyncio.sleep(0.01)
+                assert kernel_context.get_current_context() is ctx
+                assert r.value == expected
+
+        await asyncio.gather(task_fn(first_ctx, 11), task_fn(second_ctx, 22))
+
+        # Child task created inside `async with` inherits async_stack and must not see outer sync ctx after parent exits
+        ev = asyncio.Event()
+
+        async def child():
+            await ev.wait()
+            assert not kernel_context.has_current_context()
+
+        async with first_ctx:
+            child_task = asyncio.create_task(child())
+        with second_ctx:
+            assert kernel_context.get_current_context() is second_ctx
+            ev.set()
+            await child_task
+
+    # Ensure kernel_context_stack is initialized for __aexit__ (pre-existing requirement)
+    with ctx1:
+        asyncio.run(check_async(ctx1, ctx2))
+
+    # Subclass overriding get() must not be bypassed by Reactive.value fast path
+    class DoubleReactive(solara.Reactive[int]):
+        def get(self, add_watch=None) -> int:
+            return super().get(add_watch=add_watch) * 2
+
+    dr = DoubleReactive(5)
+    with ctx1:
+        assert dr.value == 10
+
+    # Cached Context on RenderContext must not retain a strong ref to a closed kernel
+    rc_dummy = type("DummyRC", (), {})()
+    c_cached = solara.toestand._get_or_create_context(rc_dummy, ctx2)
+    assert solara.toestand._get_or_create_context(rc_dummy, ctx2) is c_cached
+    ctx2_ref = weakref.ref(ctx2)
+    with ctx1:
+        ctx1.close()
+    with ctx2:
+        ctx2.close()
+    del ctx2
+    del c_cached
+    gc.collect()
+    assert ctx2_ref() is None

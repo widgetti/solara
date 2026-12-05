@@ -49,6 +49,47 @@ S = TypeVar("S")  # used for state
 logger = logging.getLogger("solara.toestand")
 
 _DEBUG = False
+_MISSING = object()
+_NULL_CONTEXT = nullcontext()
+_orig_using_solara_server = _using_solara_server
+_kernel_context_mod: Any = None
+
+
+def _get_kernel_context_mod():
+    global _kernel_context_mod
+    if _kernel_context_mod is None:
+        import solara.server.kernel_context
+
+        _kernel_context_mod = solara.server.kernel_context
+    return _kernel_context_mod
+
+
+def _get_fast_kernel_context():
+    if _using_solara_server is _orig_using_solara_server:
+        if "solara.server.starlette" not in sys.modules and "solara.server.flask" not in sys.modules:
+            if not _using_solara_server():
+                return None
+    elif not _using_solara_server():
+        return None
+    kc = _kernel_context_mod
+    if kc is None:
+        kc = _get_kernel_context_mod()
+    return kc._get_current_context_or_none()
+
+
+def _get_or_create_context(rc: Any, kernel: Any) -> "Context":
+    if rc is not None:
+        cached = getattr(rc, "_solara_toestand_context", None)
+        if cached is not None and cached.kernel_context is kernel:
+            return cached
+        ctx = Context(rc, kernel)
+        rc._solara_toestand_context = ctx
+        return ctx
+    return Context(rc, kernel)
+
+
+def _increment_counter(x: int) -> int:
+    return x + 1
 
 
 class ThreadLocal(threading.local):
@@ -275,13 +316,9 @@ class ValueBase(Generic[T]):
         del scope
         scope_id = self._get_scope_key()
         rc = reacton.core.get_render_context(required=False)
-        if _using_solara_server():
-            import solara.server.kernel_context
-
-            kernel = solara.server.kernel_context.get_current_context() if solara.server.kernel_context.has_current_context() else nullcontext()
-        else:
-            kernel = nullcontext()
-        context = Context(rc, kernel)
+        kc = _get_fast_kernel_context()
+        kernel: Any = kc if kc is not None else _NULL_CONTEXT
+        context = _get_or_create_context(rc, kernel)
 
         entry = _ListenerEntry(listener, context)
         with self._listeners_lock:
@@ -308,13 +345,9 @@ class ValueBase(Generic[T]):
         del scope
         scope_id = self._get_scope_key()
         rc = reacton.core.get_render_context(required=False)
-        if _using_solara_server():
-            import solara.server.kernel_context
-
-            kernel = solara.server.kernel_context.get_current_context() if solara.server.kernel_context.has_current_context() else nullcontext()
-        else:
-            kernel = nullcontext()
-        context = Context(rc, kernel)
+        kc = _get_fast_kernel_context()
+        kernel: Any = kc if kc is not None else _NULL_CONTEXT
+        context = _get_or_create_context(rc, kernel)
         entry = _ListenerEntry(listener, context)
         with self._listeners_lock:
             self.listeners2[scope_id].add(entry)
@@ -344,17 +377,15 @@ class ValueBase(Generic[T]):
         context is current gets tracked and reported at kernel close if its cleanup
         never ran.
         """
-        if thread_local.managed_subscribe or not _using_solara_server():
+        if thread_local.managed_subscribe:
             return None
         if reacton.core.get_render_context(required=False) is not None:
             # subscriptions made during a render (component bodies, effects) are
             # component-managed: use_effect cleanups run on unmount and at close
             return None
-        import solara.server.kernel_context
-
-        if not solara.server.kernel_context.has_current_context():
+        kernel_context = _get_fast_kernel_context()
+        if kernel_context is None:
             return None
-        kernel_context = solara.server.kernel_context.get_current_context()
         if kernel_context.id == "dummy":
             # the app script itself runs in the short-lived dummy context; module-level
             # subscriptions made there are process-lifetime by intent
@@ -513,20 +544,10 @@ class KernelStore(ValueBase[S], ABC):
         # use for locking) when inside a kernel, else the per-instance global dict. Returning the
         # context here -- rather than re-resolving it for the lock -- keeps get()'s dict and lock
         # from ever disagreeing.
-        scope_dict = self._global_dict
-        scope_id = "global"
-        context = None
-        if _using_solara_server():
-            import solara.server.kernel_context
-
-            try:
-                context = solara.server.kernel_context.get_current_context()
-            except RuntimeError:  # noqa
-                context = None  # no current kernel context -> global scope
-            else:
-                scope_dict = cast(Dict[str, S], context.user_dicts)
-                scope_id = context.id
-        return cast(Dict[str, S], scope_dict), scope_id, context
+        context = _get_fast_kernel_context()
+        if context is not None:
+            return cast(Dict[str, S], context.user_dicts), context.id, context
+        return cast(Dict[str, S], self._global_dict), "global", None
 
     def peek(self):
         return self.get()
@@ -811,6 +832,7 @@ class Reactive(ValueBase[S]):
             self._storage = _call_storage_factory(default_value, key=key, equals=equals)
         else:
             self._storage = default_value
+        self._fast_ks: Optional[KernelStore[S]] = cast(KernelStore[S], self._storage) if type(self._storage) in (KernelStoreValue, KernelStoreFactory) else None
         if self._persist_config is not None:
             self._register_persist(key)
         self.__post__init__()
@@ -915,6 +937,27 @@ class Reactive(ValueBase[S]):
             raise ValueError("Can't set a reactive to itself")
         self._storage.set(value)
 
+    @property
+    def value(self) -> S:
+        if type(self).get is not Reactive.get:
+            return self.get()
+        if thread_local.reactive_used is not None:
+            thread_local.reactive_used.add(self)
+        if thread_local.reactive_watch is not None:
+            thread_local.reactive_watch(self)
+        ks = self._fast_ks
+        if ks is not None:
+            ctx = _get_fast_kernel_context()
+            if ctx is not None:
+                val = ctx.user_dicts.get(ks.storage_key, _MISSING)
+                if val is not _MISSING:
+                    return cast(S, val)
+        return self._storage.peek()
+
+    @value.setter
+    def value(self, value: S):
+        self.set(value)
+
     def get(self, add_watch=None) -> S:
         if add_watch is not None:
             warnings.warn("add_watch is deprecated, use .peek()", DeprecationWarning)
@@ -923,10 +966,24 @@ class Reactive(ValueBase[S]):
         if thread_local.reactive_watch is not None:
             thread_local.reactive_watch(self)
         # peek to avoid parents also adding themselves to the reactive_used set
+        ks = self._fast_ks
+        if ks is not None:
+            ctx = _get_fast_kernel_context()
+            if ctx is not None:
+                val = ctx.user_dicts.get(ks.storage_key, _MISSING)
+                if val is not _MISSING:
+                    return cast(S, val)
         return self._storage.peek()
 
     def peek(self) -> S:
         """Return the value without automatically subscribing to listeners."""
+        ks = self._fast_ks
+        if ks is not None:
+            ctx = _get_fast_kernel_context()
+            if ctx is not None:
+                val = ctx.user_dicts.get(ks.storage_key, _MISSING)
+                if val is not _MISSING:
+                    return cast(S, val)
         return self._storage.peek()
 
     def subscribe(self, listener: Callable[[S], None], scope: Optional[ContextManager] = None):
@@ -1486,37 +1543,34 @@ class Context:
 class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
     def __init__(self, element: solara.Element):
         self.element = element
+        self._set_counter: Optional[Callable[[Callable[[int], int]], None]] = None
         super().__init__()
+        self.on_change = self._force_update
+
+    def _force_update(self):
+        # can we do just x+1 to collapse multiple updates into one?
+        if logger.isEnabledFor(logging.INFO):
+            frame = _find_outside_solara_frame()
+            if frame is not None:
+                tb = inspect.getframeinfo(frame)
+            else:
+                tb = None
+            if tb is not None and tb.code_context:
+                code = tb.code_context[0]
+                hint = f"\n{tb.filename}:{tb.lineno}\n{code.rstrip()}"
+            else:
+                hint = "<No code context available>"
+            logger.info("A rerender was triggered by: %s", hint)
+
+        if self._set_counter is not None:
+            self._set_counter(_increment_counter)
+
+    def _on_close(self):
+        return self.unsubscribe_all
 
     def __enter__(self):
-        _, set_counter = solara.use_state(0, key="auto_subscribe_force_update_counter")
-
-        def force_update():
-            # can we do just x+1 to collapse multiple updates into one?
-            if logger.isEnabledFor(logging.INFO):
-                frame = _find_outside_solara_frame()
-                if frame is not None:
-                    tb = inspect.getframeinfo(frame)
-                else:
-                    tb = None
-                if tb is not None and tb.code_context:
-                    code = tb.code_context[0]
-                    hint = f"\n{tb.filename}:{tb.lineno}\n{code.rstrip()}"
-                else:
-                    hint = "<No code context available>"
-                logger.info("A rerender was triggered by: %s", hint)
-
-            set_counter(lambda x: x + 1)
-
-        self.on_change = force_update
-
-        def on_close():
-            def cleanup():
-                self.unsubscribe_all()
-
-            return cleanup
-
-        solara.use_effect(on_close, [])
+        _, self._set_counter = solara.use_state(0, key="auto_subscribe_force_update_counter")
+        solara.use_effect(self._on_close, [])
         super().__enter__()
 
 
