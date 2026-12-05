@@ -1,6 +1,8 @@
 import asyncio
+import gc
 import json
 import threading
+import weakref
 from datetime import datetime
 from typing import Any, List
 from unittest.mock import Mock
@@ -320,7 +322,25 @@ def test_kernel_context_tls_coherence_across_threads_and_async(no_kernel_context
     with ctx1:
         asyncio.run(check_async(ctx1, ctx2))
 
+    # Subclass overriding get() must not be bypassed by Reactive.value fast path
+    class DoubleReactive(solara.Reactive[int]):
+        def get(self, add_watch=None) -> int:
+            return super().get(add_watch=add_watch) * 2
+
+    dr = DoubleReactive(5)
+    with ctx1:
+        assert dr.value == 10
+
+    # Cached Context on RenderContext must not retain a strong ref to a closed kernel
+    rc_dummy = type("DummyRC", (), {})()
+    c_cached = solara.toestand._get_or_create_context(rc_dummy, ctx2)
+    assert solara.toestand._get_or_create_context(rc_dummy, ctx2) is c_cached
+    ctx2_ref = weakref.ref(ctx2)
     with ctx1:
         ctx1.close()
     with ctx2:
         ctx2.close()
+    del ctx2
+    del c_cached
+    gc.collect()
+    assert ctx2_ref() is None
