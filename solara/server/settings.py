@@ -235,6 +235,10 @@ class Server(BaseSettings):
     # widget implementation for eligible ipyvue widgets (SOLARA_SERVER_WIDGET_BACKEND).
     # "default" uses standard ipywidgets; "fast" uses lightweight __slots__ DictWidget proxies.
     widget_backend: str = "default"
+    # coalesce DictWidget comm frames emitted during a Reacton render pass into a single
+    # solara_batch websocket frame (SOLARA_SERVER_WIDGET_BATCH). Only takes effect when
+    # widget_backend == "fast".
+    widget_batch: bool = False
 
     class Config:
         env_prefix = "solara_server_"
