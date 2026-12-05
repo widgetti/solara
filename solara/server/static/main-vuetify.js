@@ -101,6 +101,115 @@ function requestWidget(mountId) {
     return widgetPromises[mountId];
 }
 
+function installSolaraBatchDecoder(kernel) {
+    if (!kernel || kernel._solaraBatchInstalled) {
+        return;
+    }
+    kernel._solaraBatchInstalled = true;
+    const schemas = Object.create(null);
+    const origHandle = kernel._handleMessage.bind(kernel);
+    let msgSeq = 0;
+
+    kernel._handleMessage = async (msg) => {
+        if (!msg || !msg.header || msg.header.msg_type !== 'solara_batch') {
+            return origHandle(msg);
+        }
+        const content = msg.content || {};
+        const session = msg.header.session || '';
+        const username = msg.header.username || 'solara';
+        const date = msg.header.date || '';
+        if (content.schemas) {
+            const s = content.schemas;
+            for (const k in s) {
+                schemas[k] = s[k];
+            }
+        }
+        const ops = content.ops || [];
+        let pendingOpens = [];
+        for (let i = 0; i < ops.length; i++) {
+            const op = ops[i];
+            const kind = op[0];
+            if (kind === 'o') {
+                // ['o', comm_id, schema_id, props_dict]
+                const mid = 'sb' + (++msgSeq);
+                const base = schemas[op[2]];
+                const state = base ? Object.assign({}, base, op[3]) : Object.assign({}, op[3]);
+                pendingOpens.push(
+                    Promise.resolve()
+                        .then(() => origHandle({
+                            header: { msg_id: mid, msg_type: 'comm_open', username, session, date, version: '5.3' },
+                            msg_id: mid,
+                            msg_type: 'comm_open',
+                            parent_header: {},
+                            metadata: { version: '2.1.0' },
+                            channel: 'iopub',
+                            content: {
+                                comm_id: op[1],
+                                target_name: 'jupyter.widget',
+                                data: { state, buffer_paths: [] },
+                            },
+                            buffers: [],
+                        }))
+                        .catch((err) => {
+                            console.error('solara_batch comm_open failed:', err);
+                        })
+                );
+                continue;
+            }
+            // Wait for preceding comm_open handlers to finish registering comm.onMsg
+            // before dispatching any update, close, or raw message.
+            if (pendingOpens.length > 0) {
+                await Promise.all(pendingOpens);
+                pendingOpens = [];
+            }
+            let sub;
+            if (kind === 'u') {
+                const mid = 'sb' + (++msgSeq);
+                sub = {
+                    header: { msg_id: mid, msg_type: 'comm_msg', username, session, date, version: '5.3' },
+                    msg_id: mid,
+                    msg_type: 'comm_msg',
+                    parent_header: {},
+                    metadata: {},
+                    channel: 'iopub',
+                    content: {
+                        comm_id: op[1],
+                        data: { method: 'update', state: op[2], buffer_paths: [] },
+                    },
+                    buffers: [],
+                };
+            } else if (kind === 'c') {
+                const mid = 'sb' + (++msgSeq);
+                sub = {
+                    header: { msg_id: mid, msg_type: 'comm_close', username, session, date, version: '5.3' },
+                    msg_id: mid,
+                    msg_type: 'comm_close',
+                    parent_header: {},
+                    metadata: {},
+                    channel: 'iopub',
+                    content: { comm_id: op[1], data: {} },
+                    buffers: [],
+                };
+            } else if (kind === 'r') {
+                sub = op[1];
+                if (sub && !sub.buffers) {
+                    sub.buffers = [];
+                }
+            } else {
+                continue;
+            }
+            try {
+                await origHandle(sub);
+            } catch (err) {
+                console.error('solara_batch op failed:', err);
+            }
+        }
+        if (pendingOpens.length > 0) {
+            await Promise.all(pendingOpens);
+        }
+    };
+}
+
 function injectDebugMessageInterceptor(kernel) {
     const _original_handle_message = kernel._handleMessage.bind(kernel)
     kernel._handleMessage = ((msg) => {
@@ -218,6 +327,7 @@ async function solaraInit(mountId, appName) {
     if (!kernel) {
         return;
     }
+    installSolaraBatchDecoder(kernel);
     const close_url = `${solara.rootPath}/_solara/api/close/${kernelId}?session_id=${kernel.clientId}`;
     let skipReconnectedCheck = true;
     // reconnect state machine state (see the block comment above connectionStatusChanged):
@@ -479,7 +589,7 @@ async function solaraInit(mountId, appName) {
             } else {
                 // pushState routing makes the boot-time path stale - recompute from the live URL now
                 const path = window.location.pathname.slice(solara.rootPath.length) + window.location.search;
-                modelId = await manager.run(appName, { path, dark: inDarkMode(), themes: widgetThemes() });
+                modelId = await manager.run(appName, { path, dark: inDarkMode(), themes: widgetThemes(), solaraBatch: true });
             }
             if (superseded()) {
                 // the socket dropped again (or a newer cycle took over) during the rebuild -
@@ -669,7 +779,7 @@ async function solaraInit(mountId, appName) {
     if (kernelId && widgetModelId) {
         await widgetManager.fetchAll();
     } else {
-        widgetModelId = await widgetManager.run(appName, {path, dark: inDarkMode(), themes: widgetThemes()});
+        widgetModelId = await widgetManager.run(appName, {path, dark: inDarkMode(), themes: widgetThemes(), solaraBatch: true});
     }
     const mountGen = ++mountGeneration;
     await solaraMount(widgetManager, mountId, widgetModelId, () => mountGen !== mountGeneration);
