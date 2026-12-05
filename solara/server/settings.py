@@ -232,6 +232,10 @@ class Server(BaseSettings):
     # Requires uvicorn's websockets implementation; falls back to the default
     # path (with a log message) when unavailable. See starlette.py.
     sync_ws_write: bool = False
+    # use lightweight __slots__ DictWidget proxies for eligible ipyvue widgets
+    # and coalesce render-pass frames into one solara_batch frame when the
+    # frontend advertises solaraBatch support (SOLARA_SERVER_FAST_WIDGETS).
+    fast_widgets: bool = False
 
     class Config:
         env_prefix = "solara_server_"

@@ -553,6 +553,11 @@ def solara_comm_target(comm, msg_first):
             app_name = args.get("appName") or "__default__"
             app = apps[app_name]
             context = kernel_context.get_current_context()
+            if settings.server.fast_widgets:
+                from . import fast_widget
+
+                fast_widget.install()
+                fast_widget.set_batch_capability(context.kernel, bool(args.get("solaraBatch")))
             import ipyvuetify
 
             container = ipyvuetify.Html(tag="div")
@@ -658,6 +663,10 @@ def register_solara_comm_target(kernel: Kernel):
 from . import patch  # noqa
 
 patch.patch()
+if settings.server.fast_widgets:
+    from . import fast_widget
+
+    fast_widget.install()
 # the default app (used in solara-server)
 if "SOLARA_APP" in os.environ:
     with pdb_guard():
