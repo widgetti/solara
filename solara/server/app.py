@@ -553,6 +553,12 @@ def solara_comm_target(comm, msg_first):
             app_name = args.get("appName") or "__default__"
             app = apps[app_name]
             context = kernel_context.get_current_context()
+            if settings.server.widget_backend == "fast":
+                from . import fast_widget
+
+                fast_widget.install()
+            elif settings.server.widget_backend not in settings.VALID_WIDGET_BACKENDS:
+                raise ValueError(f"Unknown SOLARA_SERVER_WIDGET_BACKEND={settings.server.widget_backend!r}; expected one of {settings.VALID_WIDGET_BACKENDS}")
             import ipyvuetify
 
             container = ipyvuetify.Html(tag="div")
@@ -658,6 +664,10 @@ def register_solara_comm_target(kernel: Kernel):
 from . import patch  # noqa
 
 patch.patch()
+if settings.server.widget_backend == "fast":
+    from . import fast_widget
+
+    fast_widget.install()
 # the default app (used in solara-server)
 if "SOLARA_APP" in os.environ:
     with pdb_guard():
