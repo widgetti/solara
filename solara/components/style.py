@@ -20,6 +20,7 @@ except ModuleNotFoundError:
 
 import solara
 import solara.server.settings
+import solara.server.vue_templates
 
 logger = logging.getLogger("solara.Style")
 
@@ -56,10 +57,26 @@ module.exports = {{
     const el = document.createElement("style");
     el.setAttribute("data-solara-style", key);
     el._solaraStyleOwned = true;
+    el._solaraStyleAnchor = this.$el;
     el.textContent = css;
-    document.head.appendChild(el);
+    // Insert in DOM tree order relative to other owned styles sharing the same root
+    // (connected document or detached subtree) so async template fetches never invert
+    // CSS cascade order.
+    let insertBefore = null;
+    const root = this.$el && this.$el.getRootNode ? this.$el.getRootNode() : null;
+    if (root) {{
+      for (const existing of document.head.querySelectorAll('style[data-solara-style]')) {{
+        const anchor = existing._solaraStyleAnchor;
+        if (existing._solaraStyleOwned && anchor && anchor.getRootNode && anchor.getRootNode() === root
+            && (this.$el.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING)) {{
+          insertBefore = existing;
+          break;
+        }}
+      }}
+    }}
+    document.head.insertBefore(el, insertBefore);
     // On SSG pre-rendered pages, remove any unowned static copy sitting ahead of framework CSS
-    // now that this live instance has appended its own stylesheet at the end of <head>.
+    // now that this live instance has inserted its own stylesheet in <head>.
     document.head.querySelectorAll('style[data-solara-style="' + key + '"]').forEach((existing) => {{
       if (!existing._solaraStyleOwned) {{
         existing.remove();
@@ -81,6 +98,7 @@ module.exports = {{
         return;
       }}
       els.delete(this);
+      el._solaraStyleAnchor = null;
       el.remove();
     }},
   }},
@@ -111,7 +129,7 @@ def _get_style_template_store() -> _StyleStore:
     return template_mod.template_registry, _global_style_active_counts, _global_style_idle_hashes
 
 
-def _acquire_style_template(css_hash: str, template_str: str) -> Tuple[ipyvue.Template, Optional[_StyleStore]]:
+def _acquire_style_template(css_hash: str, template_str: str, source_path: Optional[str] = None) -> Tuple[ipyvue.Template, Optional[_StyleStore]]:
     store = _get_style_template_store()
     registry, active_counts, idle_hashes = store
     registry_key = _STYLE_REGISTRY_PREFIX + css_hash
@@ -121,10 +139,13 @@ def _acquire_style_template(css_hash: str, template_str: str) -> Tuple[ipyvue.Te
         active_counts[css_hash] = active_counts.get(css_hash, 0) + 1
         return template, store
 
-    kwargs: Dict[str, Any] = {"template": template_str}
+    extra_kwargs: Dict[str, Any] = {}
     if _HAS_SOURCE_URL:
-        kwargs["source_url"] = f"solara-style-{css_hash[:12]}.vue"
-    template = ipyvue.Template(**kwargs)
+        extra_kwargs["source_url"] = f"solara-style-{css_hash[:12]}.vue"
+    if source_path and solara._using_solara_server():
+        template = solara.server.vue_templates.create_template(template_str, source_path=source_path, **extra_kwargs)
+    else:
+        template = ipyvue.Template(template=template_str, **extra_kwargs)
     if _is_cacheable_comm(template.comm):
         registry[registry_key] = template
         active_counts[css_hash] = active_counts.get(css_hash, 0) + 1
@@ -167,6 +188,7 @@ class _StyleWidget(v.VuetifyTemplate):
     # renders never allocate Template widgets and eviction can never race a pending render.
     style_hash = traitlets.Unicode("")
     style_template = traitlets.Unicode("")
+    style_source_path = traitlets.Unicode("")
 
     def __init__(self, *args: Any, **kwargs: Any):
         self._acquired_style_hash: Optional[str] = None
@@ -174,8 +196,9 @@ class _StyleWidget(v.VuetifyTemplate):
         self._acquired_store: Optional[_StyleStore] = None
         style_hash = kwargs.get("style_hash", "")
         style_template = kwargs.get("style_template", "")
+        style_source_path = kwargs.get("style_source_path", "") or None
         if style_hash and style_template and "template" not in kwargs:
-            template, store = _acquire_style_template(style_hash, style_template)
+            template, store = _acquire_style_template(style_hash, style_template, source_path=style_source_path)
             kwargs["template"] = template
             self._acquired_style_hash = style_hash
             self._acquired_template = template
@@ -280,4 +303,5 @@ def Style(value: Union[str, Path] = ""):
 
     # Using .key(css_hash) ensures changing CSS mounts a fresh widget (no flicker),
     # while keeping the template string deterministic and shared across identical Style instances.
-    return _StyleWidget.element(style_hash=css_hash, style_template=template_str).key(css_hash)
+    source_path = os.path.abspath(cast(Path, value)) if isinstance(value, Path) else ""
+    return _StyleWidget.element(style_hash=css_hash, style_template=template_str, style_source_path=source_path).key(css_hash)

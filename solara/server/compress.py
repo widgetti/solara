@@ -6,9 +6,7 @@ given (path, mtime, size), so we compress each file once, with brotli when the
 client accepts it and the brotli package is installed, else with gzip.
 """
 
-import gzip
 import os
-import re
 import threading
 from collections import OrderedDict
 from pathlib import Path
@@ -19,12 +17,10 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.responses import FileResponse, Response
 from starlette.types import Scope
 
-from . import server, settings
-
-try:
-    import brotli
-except ImportError:  # optional, opt-in with the solara[brotli] or solara-server[brotli] extra
-    brotli = None  # type: ignore
+from . import compression, server, settings
+from .compression import BROTLI_QUALITY as BROTLI_QUALITY
+from .compression import GZIP_LEVEL as GZIP_LEVEL
+from .compression import brotli as brotli
 
 COMPRESSIBLE_SUFFIXES = {
     ".js",
@@ -55,10 +51,6 @@ MIN_SIZE = 1024
 # it streams through the GZip middleware instead
 MAX_SIZE = 8 * 1024 * 1024
 CACHE_SIZE = 64 * 1024 * 1024
-# 9 as GZipMiddleware used before, so a client without brotli gets no more bytes than before;
-# we compress each file only once, so the extra CPU does not matter
-GZIP_LEVEL = 9
-BROTLI_QUALITY = 5
 
 Key = Tuple[str, int, int, str, str]
 
@@ -75,17 +67,6 @@ def clear():
         _cache_bytes = 0
 
 
-def _q_value(params: str) -> float:
-    """Return the q value of the parameters of one Accept-Encoding entry: 1 when missing, 0 when invalid."""
-    for param in params.split(";"):
-        key, _, value = param.partition("=")
-        if key.strip() == "q":
-            value = value.strip()
-            # the qvalue grammar of RFC 9110, section 12.4.2 (float() also takes "nan", "1e0", "0_1")
-            return float(value) if re.fullmatch(r"0(\.[0-9]{0,3})?|1(\.0{0,3})?", value) else 0.0
-    return 1.0
-
-
 def choose_encoding(accept_encoding: str) -> Optional[str]:
     """Return "br", "gzip" or None (identity) for an Accept-Encoding request header.
 
@@ -94,24 +75,11 @@ def choose_encoding(accept_encoding: str) -> Optional[str]:
     response that it then gzips on every request. Brotli wins when the client gives it a q value
     above 0 and at least the q value of gzip. We ignore "*".
     """
-    weights: Dict[str, float] = {}
-    for part in accept_encoding.lower().split(","):
-        name, _, params = part.partition(";")
-        weights[name.strip()] = _q_value(params)
-    # the same case-sensitive check as the middleware, so both agree on every header
-    gzip_ok = "gzip" in accept_encoding
-    br = weights.get("br", 0.0)
-    if brotli is not None and br > 0 and br >= (weights.get("gzip", 0.0) if gzip_ok else 0.0):
-        return "br"
-    return "gzip" if gzip_ok else None
+    return compression.choose_encoding(accept_encoding, strict_gzip_q=False, brotli_module=brotli)
 
 
 def _compress(data: bytes, encoding: str) -> bytes:
-    if encoding == "br":
-        assert brotli is not None
-        return brotli.compress(data, quality=BROTLI_QUALITY)
-    # mtime=0 gives the same bytes for the same file
-    return gzip.compress(data, compresslevel=GZIP_LEVEL, mtime=0)
+    return compression.compress_bytes(data, encoding, brotli_module=brotli)
 
 
 def _store(key: Key, data: bytes) -> None:
