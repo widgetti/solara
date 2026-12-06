@@ -255,19 +255,18 @@ def test_dict_widget_render_standard_comm_and_default_backend(monkeypatch):
             assert isinstance(root.children[0], fast_widget.DictWidget)
             assert isinstance(root.children[1], widgets.Button)
 
-            # Emits standard Jupyter comm_open frames (zero custom wire protocol)
+            # Emits coalesced solara_batch frame on single websocket (with standard comm_close outside render)
             msg_types = [json.loads(m)["msg_type"] for m in ws.sent]
-            assert "comm_open" in msg_types
-            assert "solara_batch" not in msg_types
+            assert msg_types == ["solara_batch"]
 
-            # Update emits a standard comm_msg update frame
+            # Update inside render emits a coalesced solara_batch update op
             ws.sent.clear()
             assert set_label is not None
             set_label("second")
             assert len(ws.sent) == 1
             upd = json.loads(ws.sent[0])
-            assert upd["msg_type"] == "comm_msg"
-            assert upd["content"]["data"]["state"] == {"children": ["second"]}
+            assert upd["msg_type"] == "solara_batch"
+            assert any(op[0] == "u" and op[2] == {"children": ["second"]} for op in upd["content"]["ops"])
 
             # Close emits standard comm_close frames
             ws.sent.clear()
@@ -303,5 +302,157 @@ def test_dict_widget_inside_stock_container(monkeypatch):
             assert upd["content"]["data"]["state"]["children"] == [f"IPY_MODEL_{child.model_id}"]
             child.close()
             container.close()
+    finally:
+        ctx.close()
+
+
+def test_solara_batch_coalescing_ordering_and_fallbacks(monkeypatch):
+    monkeypatch.setattr(settings.server, "widget_backend", "fast")
+    fast_widget.install()
+
+    ws = _FakeWebSocket()
+    ctx = _make_context(ws)
+    try:
+        with ctx:
+            set_label = None
+            clicked: List[int] = []
+
+            @solara.component
+            def App():
+                nonlocal set_label
+                label, set_label = solara.use_state("first")
+                btn_el = v.Btn.element(children=[label])
+                reacton.ipyvue.use_event(btn_el, "click", lambda *_a: clicked.append(1))
+                return v.Html.element(tag="div", children=[btn_el, widgets.Button.element(description="stock")])
+
+            root, rc = solara.render_fixed(App(), handle_error=False)
+            assert isinstance(root, fast_widget.DictWidget)
+            assert isinstance(root.children[0], fast_widget.DictWidget)
+            assert isinstance(root.children[1], widgets.Button)
+
+            # All widget opens + interleaved stock Button comm_open coalesce into one solara_batch frame
+            assert len(ws.sent) == 1
+            batch = json.loads(ws.sent[0])
+            assert batch["msg_type"] == "solara_batch"
+            schemas = batch["content"]["schemas"]
+            ops = batch["content"]["ops"]
+            kinds = [op[0] for op in ops]
+            assert "o" in kinds
+            assert "r" in kinds  # stock widgets.Button comm_open preserved in FIFO order
+            assert len(schemas) == 2  # Btn and Html schemas sent once
+
+            # Second render reuses cached schemas and emits compact update op
+            ws.sent.clear()
+            assert set_label is not None
+            set_label("second")
+            assert len(ws.sent) == 1
+            batch2 = json.loads(ws.sent[0])
+            assert batch2["msg_type"] == "solara_batch"
+            assert "schemas" not in batch2["content"]
+            assert any(op[0] == "u" and op[2] == {"children": ["second"]} for op in batch2["content"]["ops"])
+
+            # Binary message mid-batch flushes pending ops before sending binary frame
+            ws.sent.clear()
+            with fast_widget._adapter.render_scope(rc):
+                w2 = fast_widget.create_dict_widget(v.Html, {"tag": "span"})
+                assert w2 is not None
+                ctx.kernel.session.send(ctx.kernel.iopub_socket, "comm_msg", content={"comm_id": "x", "data": {}}, buffers=[b"abc"])
+                w2.close()
+            assert len(ws.sent) == 3
+            assert isinstance(ws.sent[0], str) and json.loads(ws.sent[0])["msg_type"] == "solara_batch"
+            assert isinstance(ws.sent[1], bytes)
+            assert isinstance(ws.sent[2], str) and json.loads(ws.sent[2])["msg_type"] == "solara_batch"
+
+            # Reconnecting with a fresh websocket automatically resets sent_schemas so the new client gets schemas
+            ws2 = _FakeWebSocket()
+            ctx.kernel.session.websockets.clear()
+            ctx.kernel.session.websockets.add(ws2)  # type: ignore[arg-type]
+            with fast_widget._adapter.render_scope(rc):
+                w3 = fast_widget.create_dict_widget(v.Html, {"tag": "p"})
+                assert w3 is not None
+            assert len(ws2.sent) == 1
+            reconnect_batch = json.loads(ws2.sent[0])
+            assert reconnect_batch["msg_type"] == "solara_batch"
+            assert "schemas" in reconnect_batch["content"]
+            w3.close()
+
+            # Multiple websockets (e.g. popout) fall back to standard comm_open frames even inside render_scope,
+            # and a popout attaching mid-render must not receive the original socket's schemaless batch.
+            ws3 = _FakeWebSocket()
+            ws2.sent.clear()
+            with fast_widget._adapter.render_scope(rc):
+                w4 = fast_widget.create_dict_widget(v.Html, {"tag": "div"})
+                assert w4 is not None
+                ctx.kernel.session.websockets.add(ws3)  # type: ignore[arg-type]
+                w5 = fast_widget.create_dict_widget(v.Html, {"tag": "span"})
+                assert w5 is not None
+            assert json.loads(ws2.sent[0])["msg_type"] == "solara_batch"
+            assert json.loads(ws2.sent[1])["msg_type"] == "comm_open"
+            assert len(ws3.sent) == 1
+            assert json.loads(ws3.sent[0])["msg_type"] == "comm_open"
+            w4.close()
+            w5.close()
+
+            # A blocked ws.send on a worker thread must not block an event-loop sender (no deadlock),
+            # deferred fallback sends must snapshot mutable dicts/bytearrays before returning,
+            # and non-event-loop worker senders wait for their own frame (preserving backpressure).
+            import asyncio
+            import threading
+
+            entered = threading.Event()
+            release = threading.Event()
+
+            class _BlockingWS(_FakeWebSocket):
+                def send(self, data: Any) -> None:
+                    if not entered.is_set():
+                        entered.set()
+                        release.wait(2.0)
+                    super().send(data)
+
+            bws = _BlockingWS()
+            ctx.kernel.session.websockets.clear()
+            ctx.kernel.session.websockets.add(bws)  # type: ignore[arg-type]
+            t = threading.Thread(target=fast_widget._send_ws_op, args=(ctx.kernel, '{"msg_type":"first"}'))
+            t.start()
+            assert entered.wait(2.0)
+
+            mutable_content = {"comm_id": "x", "data": {"label": "before"}}
+            mutable_buf = bytearray(b"abc")
+
+            async def _send_from_event_loop():
+                fast_widget._send_ws_op(ctx.kernel, '{"msg_type":"from_loop"}')
+                ctx.kernel.session.send(ctx.kernel.iopub_socket, "comm_msg", content=mutable_content, buffers=[mutable_buf])
+                # Event-loop thread must have returned while worker is still blocked (no deadlock)
+                assert not release.is_set()
+                assert bws.sent == []
+
+            asyncio.run(_send_from_event_loop())
+            # Mutating content and bytearray immediately after send() must not corrupt the queued wire frame
+            mutable_content["data"]["label"] = "after"  # type: ignore[index]
+            mutable_buf[:] = b"xyz"
+
+            # A second worker thread (outside any event loop) waits for backpressure until release
+            worker2_returned = threading.Event()
+
+            def _worker2():
+                fast_widget._send_ws_op(ctx.kernel, '{"msg_type":"from_worker2"}')
+                worker2_returned.set()
+
+            t2 = threading.Thread(target=_worker2)
+            t2.start()
+            assert not worker2_returned.wait(0.05)
+
+            release.set()
+            t.join(2.0)
+            t2.join(2.0)
+            assert worker2_returned.is_set()
+            assert bws.sent[0] == '{"msg_type":"first"}'
+            assert bws.sent[1] == '{"msg_type":"from_loop"}'
+            assert isinstance(bws.sent[2], bytes)
+            assert b"before" in bws.sent[2] and b"after" not in bws.sent[2]
+            assert b"abc" in bws.sent[2] and b"xyz" not in bws.sent[2]
+            assert bws.sent[3] == '{"msg_type":"from_worker2"}'
+
+            rc.close()
     finally:
         ctx.close()
