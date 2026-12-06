@@ -183,8 +183,8 @@ tornado==6.6.2
 traitlets==5.16.1
 traittypes==0.2.3
 truststore==0.10.5
-types-Markdown==3.11.4.20261128
-types-PyYAML==6.0.12.20261122
+types-Markdown==3.11.4.20261206
+types-PyYAML==6.0.12.20261206
 types-requests==2.33.0.20261030
 typing-inspection==0.4.5
 typing_extensions==4.16.0
