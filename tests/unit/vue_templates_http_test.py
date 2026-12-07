@@ -50,6 +50,34 @@ def test_register_requires_source_path_threshold_and_root_path(monkeypatch):
     assert url_with_root == f"/sub/app{url}"
 
 
+def test_template_url_uses_session_root_path_and_configured_root_path_wins(no_kernel_context, monkeypatch):
+    import solara.server.kernel as kernel_mod
+    import solara.server.kernel_context as kc
+
+    source = _make_template("session", min_bytes=300)
+    ctx_a = kc.VirtualKernelContext(id="kern-a", kernel=kernel_mod.Kernel(), session_id="sess-a", root_path="/appA", base_url="")
+    ctx_b = kc.VirtualKernelContext(id="kern-b", kernel=kernel_mod.Kernel(), session_id="sess-b", root_path="/appB", base_url="")
+    try:
+        with ctx_a:
+            url_a = vue_templates.register_template(source, source_path="/app/session.vue")
+        with ctx_b:
+            url_b = vue_templates.register_template(source, source_path="/app/session.vue")
+        assert url_a is not None and url_a.startswith("/appA/_solara/vue-template/")
+        assert url_b is not None and url_b.startswith("/appB/_solara/vue-template/")
+        # outside a kernel context there is no session root path
+        url_none = vue_templates.register_template(source, source_path="/app/session.vue")
+        assert url_none is not None and url_none.startswith("/_solara/vue-template/")
+
+        # SOLARA_ROOT_PATH wins over the session root path
+        monkeypatch.setattr(settings.main, "root_path", "/configured/")
+        with ctx_a:
+            url_configured = vue_templates.register_template(source, source_path="/app/session.vue")
+        assert url_configured is not None and url_configured.startswith("/configured/_solara/vue-template/")
+    finally:
+        ctx_a.close()
+        ctx_b.close()
+
+
 def test_starlette_endpoint_headers_compression_etag_304_skips_compress_and_head():
     source = _make_template("compress-me", min_bytes=1500)
     url = vue_templates.register_template(source, source_path="/app/compress.vue")

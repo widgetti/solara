@@ -108,7 +108,15 @@ def create_modules():
                 _modules_added[name] = create_module(name, module, dependencies=dependencies)
                 logger.info("create module %s %s %s", name, module, dependencies)
             else:
-                _modules_added[name].code = _read(module) if not _is_url(module) else _modules_added[name].code
+                if _is_url(module):
+                    assert isinstance(module, str)
+                    from solara.server.server import versioned_url
+
+                    url = versioned_url(module)
+                    if _modules_added[name].url != url:
+                        _modules_added[name].url = url
+                else:
+                    _modules_added[name].code = _read(module)
                 _modules_added[name].dependencies = dependencies
                 logger.info("update module %s %s %s", name, module, dependencies)
             widgets[name] = _modules_added[name]
@@ -129,12 +137,12 @@ def _read(module: Union[str, Path]) -> str:
     return module[len(_CODE_PREFIX) :] if module.startswith(_CODE_PREFIX) else module
 
 
-def get_module_urls() -> List[str]:
+def get_module_urls(root_path: Optional[str] = None) -> List[str]:
     from solara.server.server import versioned_url
 
     with lock:
         urls = [module for module, _ in _modules.values() if isinstance(module, str) and _is_url(module)]
-    return [versioned_url(url) for url in urls]
+    return [versioned_url(url, root_path=root_path) for url in urls]
 
 
 def create_module(name, module: Union[str, Path], dependencies: List[str]):

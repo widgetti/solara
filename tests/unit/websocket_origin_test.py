@@ -135,7 +135,7 @@ def test_allow_all_warns_once(monkeypatch, caplog):
 def starlette_client(monkeypatch):
     calls = []
 
-    async def app_loop(ws_wrapper, cookies, headers, session_id, kernel_id, page_id, user):
+    async def app_loop(ws_wrapper, cookies, headers, session_id, kernel_id, page_id, user, root_path=None, base_url=None):
         calls.append(kernel_id)
 
     monkeypatch.setattr(solara.server.server, "app_loop", app_loop)
@@ -170,7 +170,7 @@ def test_starlette_kernel_websocket_accepts_own_origin(starlette_client):
 def test_starlette_root_derived_base_url_is_not_trusted_for_origin(monkeypatch):
     calls = []
 
-    async def app_loop(ws_wrapper, cookies, headers, session_id, kernel_id, page_id, user):
+    async def app_loop(ws_wrapper, cookies, headers, session_id, kernel_id, page_id, user, root_path=None, base_url=None):
         calls.append(kernel_id)
 
     monkeypatch.setattr(solara.server.server, "app_loop", app_loop)
@@ -188,7 +188,8 @@ def test_starlette_root_derived_base_url_is_not_trusted_for_origin(monkeypatch):
 
     response = client.get("/", headers={"host": "other.example"})
     assert response.status_code == 200
-    assert solara.server.settings.main.base_url == "http://other.example/"
+    # a request never writes its Host into the process-wide base_url
+    assert solara.server.settings.main.base_url == ""
 
     with pytest.raises(WebSocketDisconnect) as excinfo:
         with client.websocket_connect(KERNEL_PATH, headers={"origin": "http://other.example"}):
@@ -216,7 +217,7 @@ def flask_server(monkeypatch):
 
     calls = []
 
-    async def app_loop(ws_wrapper, cookies, headers, session_id, kernel_id, page_id, user):
+    async def app_loop(ws_wrapper, cookies, headers, session_id, kernel_id, page_id, user, root_path=None, base_url=None):
         calls.append(kernel_id)
         ws_wrapper.close()
         try:
@@ -260,11 +261,11 @@ def test_flask_kernel_websocket_refuses_other_origin(flask_server, caplog):
 
 def test_flask_kernel_websocket_accepts_own_origin_and_keeps_root_base_url_untrusted(flask_server):
     port, calls = flask_server
-    # First HTTP request through Flask read_root populates settings.main.base_url from Host
+    # An earlier HTTP request through Flask read_root with a spoofed Host must not set settings.main.base_url
     req = urllib.request.Request(f"http://127.0.0.1:{port}/", headers={"Host": "other.example"})
     with urllib.request.urlopen(req, timeout=5) as resp:
         assert resp.status == 200
-    assert solara.server.settings.main.base_url == "http://other.example/"
+    assert solara.server.settings.main.base_url == ""
 
     url = f"ws://127.0.0.1:{port}{KERNEL_PATH}"
 

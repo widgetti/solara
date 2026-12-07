@@ -70,13 +70,13 @@ def get_module_names() -> List[str]:
     return list(_modules.keys())
 
 
-def get_module_urls() -> List[str]:
+def get_module_urls(root_path: Optional[str] = None) -> List[str]:
     """Urls of url-backed modules, for modulepreload hints in the page."""
     with lock:
         urls = [module for module, _ in _modules.values() if isinstance(module, str) and _is_url(module)]
     from solara.server.server import versioned_url
 
-    return [versioned_url(url) for url in urls]
+    return [versioned_url(url, root_path=root_path) for url in urls]
 
 
 # inline source is stored with this prefix so a plain str always means a url

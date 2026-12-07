@@ -173,6 +173,26 @@ def kernels(id):
     return {"name": "lala", "id": "dsa"}
 
 
+def _resolve_flask_root_path() -> str:
+    if settings.main.root_path is not None:
+        return settings.main.root_path.rstrip("/")
+    raw_root_path = url_for("blueprint-solara.read_root")
+    validated = server.validate_root_path(raw_root_path)
+    if validated is None:
+        logger.warning("ignoring invalid flask root_path %r", server.truncate_log_value(raw_root_path))
+        return ""
+    return validated
+
+
+def _resolve_flask_base_url(root_path: str) -> str:
+    if settings.main.base_url:
+        base_url = settings.main.base_url
+        return base_url if base_url.endswith("/") else base_url + "/"
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+    scheme = "https" if forwarded_proto == "https" else request.scheme
+    return f"{scheme}://{request.host}{root_path.rstrip('/')}/"
+
+
 @websocket_extension.route("/jupyter/api/kernels/<kernel_id>/<name>")
 def kernels_connection(ws: simple_websocket.Server, kernel_id: str, name: str):
     # first, before auth: only the app's own pages may open the kernel websocket
@@ -197,8 +217,6 @@ def kernels_connection(ws: simple_websocket.Server, kernel_id: str, name: str):
         except OSError:
             pass
         return
-    if not settings.main.base_url:
-        websocket_origin.set_base_url_from_request(url_for("blueprint-solara.read_root", _external=True))
     if settings.oauth.private and not has_solara_enterprise:
         raise RuntimeError("SOLARA_OAUTH_PRIVATE requires solara-enterprise")
     if has_solara_enterprise:
@@ -217,6 +235,16 @@ def kernels_connection(ws: simple_websocket.Server, kernel_id: str, name: str):
         if session_id is None:
             logger.warning("no session cookie")
             session_id = "session-id-cookie-unavailable:" + str(uuid4())
+        ws_root_path = _resolve_flask_root_path()
+        sess_base_url = ""
+        if settings.main.root_path is None and not ws_root_path:
+            sess_root_path, sess_base_url = server.get_session_request_urls(session_id)
+            if sess_root_path is not None:
+                ws_root_path = sess_root_path
+        if not settings.main.base_url and sess_base_url:
+            ws_base_url = sess_base_url
+        else:
+            ws_base_url = _resolve_flask_base_url(ws_root_path)
         ws_wrapper = WebsocketWrapper(ws)
         headers_dict: Dict[str, List[str]] = {}
         for k, v in request.headers.__iter__():
@@ -233,6 +261,8 @@ def kernels_connection(ws: simple_websocket.Server, kernel_id: str, name: str):
                 kernel_id=kernel_id,
                 page_id=page_id,
                 user=user,
+                root_path=ws_root_path,
+                base_url=ws_base_url,
             )
         )
     except kernel_context.SessionIdMismatchError:
@@ -348,17 +378,12 @@ if solara.settings.assets.proxy:
 @blueprint.route("/", defaults={"path": ""})
 @blueprint.route("/<path:path>")
 def read_root(path):
-    root_path = url_for(".read_root")
-    if root_path.endswith("/"):
-        root_path = root_path[:-1]
-    if settings.main.root_path is None:
-        settings.main.root_path = root_path
-
-    if not settings.main.base_url:
-        websocket_origin.set_base_url_from_request(url_for("blueprint-solara.read_root", _external=True))
+    root_path = _resolve_flask_root_path()
+    base_url = _resolve_flask_base_url(root_path)
 
     session_id = server.get_session_id_cookie(request.cookies) or str(uuid4())
-    if root_path:
+    server.set_session_request_urls(session_id, root_path=root_path, base_url=base_url)
+    if root_path and flask.request.path.startswith(root_path):
         path = flask.request.path[len(root_path) :]
     content = server.read_root(path, root_path=root_path)
     if content is None:

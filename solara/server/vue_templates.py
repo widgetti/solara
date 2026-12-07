@@ -90,7 +90,11 @@ def register_template(content: str, source_path: Optional[str] = None) -> Option
                 _template_bytes -= len(evicted_raw)
                 _drop_compressed_for_sha(evicted_sha)
 
-    root_path = (settings.main.root_path or "").rstrip("/")
+    # Lazy import: solara.server.server imports app, which imports patch, which imports this module.
+    from . import server
+
+    # SOLARA_ROOT_PATH, else the root path of the current kernel session, else "".
+    root_path = server.get_root_path()
     return f"{root_path}/_solara/vue-template/{sha}.vue"
 
 

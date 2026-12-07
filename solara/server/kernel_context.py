@@ -143,6 +143,10 @@ class VirtualKernelContext:
     _on_close_callbacks: List[Callable[[], None]] = dataclasses.field(default_factory=list)
     lock: threading.RLock = dataclasses.field(default_factory=threading.RLock)
     event_loop: asyncio.AbstractEventLoop = dataclasses.field(default_factory=_get_or_create_event_loop)
+    # Validated per-session root_path and base_url from the session's request/websocket,
+    # kept off process-global settings so one client cannot affect another.
+    root_path: Optional[str] = None
+    base_url: str = ""
 
     def __post_init__(self):
         with self:
@@ -895,7 +899,13 @@ def _wire_kernel_streams(context: VirtualKernelContext, websocket: websocket.Web
         context.kernel.session.websockets.add(websocket)
 
 
-def initialize_virtual_kernel(session_id: str, kernel_id: str, websocket: websocket.WebsocketWrapper):
+def initialize_virtual_kernel(
+    session_id: str,
+    kernel_id: str,
+    websocket: websocket.WebsocketWrapper,
+    root_path: Optional[str] = None,
+    base_url: str = "",
+):
     from solara.server import app as appmodule
     import solara.state as solara_state
 
@@ -943,7 +953,14 @@ def initialize_virtual_kernel(session_id: str, kernel_id: str, websocket: websoc
             kernel = Kernel()
             logger.info("new virtual kernel: %s", kernel_id)
             context = contexts[kernel_id] = VirtualKernelContext(
-                id=kernel_id, session_id=session_id, kernel=kernel, control_sockets=[], widgets={}, templates={}
+                id=kernel_id,
+                session_id=session_id,
+                kernel=kernel,
+                control_sockets=[],
+                widgets={},
+                templates={},
+                root_path=root_path,
+                base_url=base_url,
             )
             newly_created = True
 
@@ -975,7 +992,7 @@ def initialize_virtual_kernel(session_id: str, kernel_id: str, websocket: websoc
             # close the stale context (flush-and-leave; backend I/O, so OUTSIDE _init_lock), which
             # frees the slot, then recurse to run the normal atomic takeover + restore.
             context.close(reason="superseded")
-            return initialize_virtual_kernel(session_id, kernel_id, websocket)
+            return initialize_virtual_kernel(session_id, kernel_id, websocket, root_path=root_path, base_url=base_url)
         logger.info("reusing virtual kernel: %s", kernel_id)
         # A new kernel takes the event loop of the websocket that creates it. In threaded mode each
         # websocket runs its own loop, which closes with that websocket, so move the kernel to the

@@ -1,12 +1,15 @@
+import collections
 import contextlib
 import hashlib
 import json
 import logging
 import os
 import sys
+import threading
 import time
+import urllib.parse
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, TypeVar, Union
+from typing import Dict, List, Optional, OrderedDict, Tuple, TypeVar, Union
 
 import ipykernel
 import ipyvue
@@ -28,6 +31,114 @@ COOKIE_KEY_SESSION_ID = "solara-session-id"
 # Safari refuses the Secure session cookie from http://localhost (https://bugs.webkit.org/show_bug.cgi?id=218980),
 # so on http://localhost we also set this SameSite=Lax copy without Secure
 COOKIE_KEY_SESSION_ID_LAX = "solara-session-id-lax"
+
+_INVALID_ROOT_PATH_CHARS = frozenset("\\:?#\"'`<>;")
+_MAX_LOG_HEADER_LENGTH = 200
+_MAX_SESSION_REQUEST_URLS = 10_000
+_session_request_urls_lock = threading.Lock()
+_session_request_urls: "OrderedDict[str, Tuple[str, str]]" = collections.OrderedDict()
+
+
+def truncate_log_value(value: str, max_length: int = _MAX_LOG_HEADER_LENGTH) -> str:
+    if len(value) <= max_length:
+        return value
+    return value[:max_length] + "...(truncated)"
+
+
+def validate_root_path(value: str) -> Optional[str]:
+    """Validate a request-supplied root path (such as Script-Name / X-Script-Name).
+
+    Returns a normalized plain absolute path with no trailing slash ("" for "/"),
+    or None if the value is not a safe plain absolute path.
+    """
+    if not value or not value.startswith("/") or value.startswith("//"):
+        return None
+    if "//" in value:
+        return None
+    if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F or ch in _INVALID_ROOT_PATH_CHARS for ch in value):
+        return None
+    normalized = value.rstrip("/")
+    if any(segment in (".", "..") for segment in normalized.split("/")):
+        return None
+    decoded = urllib.parse.unquote(normalized)
+    if "\x00" in decoded or any(segment in (".", "..") for segment in decoded.replace("\\", "/").split("/")):
+        return None
+    parsed = urllib.parse.urlsplit(normalized)
+    if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or parsed.path != normalized:
+        return None
+    return normalized
+
+
+def set_session_request_urls(session_id: str, *, root_path: str, base_url: str) -> None:
+    """Remember validated per-session root_path and base_url in a bounded LRU map."""
+    if not session_id or session_id.startswith("session-id-cookie-unavailable:"):
+        return
+    with _session_request_urls_lock:
+        _session_request_urls[session_id] = (root_path, base_url)
+        _session_request_urls.move_to_end(session_id)
+        while len(_session_request_urls) > _MAX_SESSION_REQUEST_URLS:
+            _session_request_urls.popitem(last=False)
+
+
+def get_session_request_urls(session_id: str) -> Tuple[Optional[str], str]:
+    if not session_id or session_id.startswith("session-id-cookie-unavailable:"):
+        return None, ""
+    with _session_request_urls_lock:
+        entry = _session_request_urls.get(session_id)
+        if entry is None:
+            return None, ""
+        _session_request_urls.move_to_end(session_id)
+        return entry
+
+
+def _current_kernel_context_or_none():
+    """Return the active kernel context, or None. Never raises.
+
+    With ``SOLARA_KERNEL_THREADED=False`` an HTTP request runs with no context
+    variable set, and ``has_current_context()`` raises there instead of returning False.
+    """
+    from . import kernel_context
+
+    try:
+        if kernel_context.has_current_context():
+            return kernel_context.get_current_context()
+    except RuntimeError:
+        pass
+    return None
+
+
+def get_root_path() -> str:
+    """Return the effective root path for the current kernel context or deployment.
+
+    Precedence:
+    1. Explicit operator setting (SOLARA_ROOT_PATH / settings.main.root_path)
+    2. Current kernel context's per-session validated root_path
+    3. ""
+    """
+    if settings.main.root_path is not None:
+        return settings.main.root_path.rstrip("/")
+    ctx = _current_kernel_context_or_none()
+    if ctx is not None:
+        if ctx.root_path is not None:
+            return ctx.root_path.rstrip("/")
+    return ""
+
+
+def get_base_url() -> str:
+    """Return the effective base URL for the current kernel context or deployment.
+
+    Precedence:
+    1. Explicit operator setting (SOLARA_BASE_URL / settings.main.base_url)
+    2. Current kernel context's per-session base_url
+    3. ""
+    """
+    if settings.main.base_url:
+        return settings.main.base_url
+    ctx = _current_kernel_context_or_none()
+    if ctx is not None:
+        if ctx.base_url:
+            return ctx.base_url
+    return ""
 
 
 def get_session_id_cookie(cookies) -> Optional[str]:
@@ -132,13 +243,26 @@ async def app_loop(
     kernel_id: str,
     page_id: str,
     user: dict = None,
+    root_path: Optional[str] = None,
+    base_url: Optional[str] = None,
 ):
-    context = initialize_virtual_kernel(session_id, kernel_id, ws)
+    context = initialize_virtual_kernel(
+        session_id,
+        kernel_id,
+        ws,
+        root_path=root_path,
+        base_url=base_url or "",
+    )
     if context is None:
         logging.warning("invalid kernel id: %r", kernel_id)
         # to avoid very fast reconnects (we are in a thread anyway)
         time.sleep(0.5)
         return
+    # Reconnects reuse an existing kernel context; refresh its session URLs here.
+    if root_path is not None:
+        context.root_path = root_path
+    if base_url:
+        context.base_url = base_url
 
     if settings.main.tracer:
         import viztracer
@@ -316,7 +440,7 @@ def read_root(
     else:
         nbextensions, nbextensions_hashes = [], {}
 
-    from markupsafe import Markup
+    from markupsafe import Markup, escape
 
     def resolve_static_path(path: str) -> Path:
         # this solve a similar problem as the starlette and flask endpoints
@@ -353,7 +477,8 @@ def read_root(
             content_utf8 = content.decode("utf-8")
             code = f'<style class="solara-template-css">/*\npath={path}\n*/\n{content_utf8}</style>'
         else:
-            code = f'<link rel="stylesheet" type="text/css" href="{url}" class="solara-template-css">'
+            escaped_url = escape(url)
+            code = f'<link rel="stylesheet" type="text/css" href="{escaped_url}" class="solara-template-css">'
         return Markup(code)
 
     def versioned_asset_url(path: str) -> str:
@@ -375,10 +500,11 @@ def read_root(
             else:
                 code = f"<script>/*\npath={path}\n*/{content_utf8}</script>"
         else:
+            escaped_url = escape(url)
             if module:
-                code = f'<script type="module" src="{url}"></script>'
+                code = f'<script type="module" src="{escaped_url}"></script>'
             else:
-                code = f'<script src="{url}"></script>'
+                code = f'<script src="{escaped_url}"></script>'
         return Markup(code)
 
     module_urls = []
@@ -388,7 +514,7 @@ def read_root(
         if hasattr(ipyvue, "define_module"):
             from solara.server import esm_vue
 
-            module_urls += esm_vue.get_module_urls()
+            module_urls += esm_vue.get_module_urls(root_path=root_path)
     except ModuleNotFoundError:
         pass
     try:
@@ -396,7 +522,7 @@ def read_root(
 
         from solara.server import esm
 
-        module_urls += esm.get_module_urls()
+        module_urls += esm.get_module_urls(root_path=root_path)
     except ModuleNotFoundError:
         pass
 
@@ -513,7 +639,7 @@ def public_url_content_hash(filename: str) -> Optional[str]:
 _PUBLIC_PREFIX = "/static/public/"
 
 
-def versioned_url(url: str) -> str:
+def versioned_url(url: str, root_path: Optional[str] = None) -> str:
     """Append ?v=<content-hash> to urls solara serves itself.
 
     The same url is used for the modulepreload hint in the page and the
@@ -529,7 +655,8 @@ def versioned_url(url: str) -> str:
         digest = public_url_content_hash(url[len(_PUBLIC_PREFIX) :])
         if digest:
             url = f"{url}?v={digest}"
-    return (settings.main.root_path or "").rstrip("/") + url
+    effective_root_path = get_root_path() if root_path is None else root_path.rstrip("/")
+    return effective_root_path + url
 
 
 def get_nbextensions_directories() -> List[Path]:

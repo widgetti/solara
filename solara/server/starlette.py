@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 import typing
-from typing import Any, Dict, List, Optional, Set, Union, cast
+from typing import Any, Dict, List, Optional, Set, Tuple, Union, cast
 from uuid import uuid4
 import warnings
 
@@ -434,6 +434,28 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
         WebsocketDebugInfo.connecting -= 1
         WebsocketDebugInfo.open += 1
 
+    ws_root_path, varies_by_script_name = _resolve_request_root_path(ws.scope, ws.headers)
+    sess_base_url = ""
+    if varies_by_script_name and not ws_root_path:
+        sess_root_path, sess_base_url = server.get_session_request_urls(session_id)
+        if sess_root_path is not None:
+            ws_root_path = sess_root_path
+    if settings.main.base_url:
+        ws_base_url = settings.main.base_url
+        if not ws_base_url.endswith("/"):
+            ws_base_url += "/"
+    elif sess_base_url:
+        ws_base_url = sess_base_url
+    else:
+        ws_scheme = ws.scope.get("scheme", "ws")
+        ws_forwarded_proto = (ws.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+        http_scheme = "https" if (ws_scheme in ("wss", "https") or ws_forwarded_proto in ("https", "wss")) else "http"
+        ws_host = ws.headers.get("host")
+        if not ws_host and ws.scope.get("server"):
+            server_host, server_port = ws.scope["server"]
+            ws_host = f"{server_host}:{server_port}" if server_port else server_host
+        ws_base_url = f"{http_scheme}://{ws_host}{ws_root_path.rstrip('/')}/" if ws_host else ""
+
     async def run(ws_wrapper: WebsocketWrapper):
         if kernel_context.async_context_id is not None:
             kernel_context.async_context_id.set(uuid4().hex)
@@ -446,7 +468,17 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
                 headers_dict[k] = [v]
             else:
                 headers_dict[k].append(v)
-        await server.app_loop(ws_wrapper, ws.cookies, headers_dict, session_id, kernel_id, page_id, user)
+        await server.app_loop(
+            ws_wrapper,
+            ws.cookies,
+            headers_dict,
+            session_id,
+            kernel_id,
+            page_id,
+            user,
+            root_path=ws_root_path,
+            base_url=ws_base_url,
+        )
 
     def websocket_thread_runner(ws_wrapper: WebsocketWrapper, portal: anyio.from_thread.BlockingPortal):
         async def run_wrapper():
@@ -587,6 +619,47 @@ async def vue_template(request: Request) -> Response:
     return Response(content=body, status_code=200, headers=headers)
 
 
+def _resolve_request_root_path(scope: Scope, headers: Headers) -> Tuple[str, bool]:
+    """Resolve root_path for a Starlette HTTP or WebSocket request.
+
+    Returns ``(root_path, varies_by_script_name)``. Never writes process-global
+    state; callers keep the resolved root_path scoped to the request or kernel
+    session.
+    """
+    configured_root_path = settings.main.root_path
+    if configured_root_path is not None:
+        return configured_root_path.rstrip("/"), False
+    root_path_asgi = scope.get("route_root_path", scope.get("root_path", ""))
+    if root_path_asgi:
+        # Explicit ASGI root_path (e.g. uvicorn --root-path or Starlette Mount) takes precedence over headers.
+        normalized_asgi = root_path_asgi.rstrip("/")
+        logger.debug("root_path from asgi: %s", normalized_asgi)
+        return normalized_asgi, False
+    header_name = None
+    script_name = headers.get("x-script-name")
+    if script_name:
+        header_name = "x-script-name"
+    else:
+        script_name = headers.get("script-name")
+        if script_name:
+            header_name = "script-name"
+    if script_name:
+        validated = server.validate_root_path(script_name)
+        if validated is not None:
+            logger.debug("using %s header as per-request root_path: %s", header_name, validated)
+            return validated, True
+        logger.warning("ignoring invalid %s header value %r", header_name, server.truncate_log_value(script_name))
+    return "", True
+
+
+def _resolve_request_base_url(request: Request, root_path: str) -> str:
+    if settings.main.base_url:
+        base_url = settings.main.base_url
+        return base_url if base_url.endswith("/") else base_url + "/"
+    normalized_root = root_path.rstrip("/")
+    return f"{request.url.scheme}://{request.url.netloc}{normalized_root}/"
+
+
 async def root(request: Request, fullpath: str = ""):
     forwarded_host = request.headers.get("x-forwarded-host")
     forwarded_proto = request.headers.get("x-forwarded-proto")
@@ -611,38 +684,18 @@ FORWARDED_ALLOW_IPS="*" # This can be a security risk, only use when you know wh
 """)
     if settings.oauth.private and not has_auth_support:
         raise RuntimeError("SOLARA_OAUTH_PRIVATE requires solara-enterprise")
-    root_path = settings.main.root_path or ""
-    if not settings.main.base_url:
-        # Note:
-        # starlette does not respect x-forwarded-host, and therefore
-        # base_url and expected_origin below could be different
-        # x-forwarded-host should only be considered if the same criteria in
-        # uvicorn's ProxyHeadersMiddleware accepts x-forwarded-proto
-        websocket_origin.set_base_url_from_request(str(request.base_url))
-    # if not explicltly set,
     configured_root_path = settings.main.root_path
     scope = request.scope
     root_path_asgi = scope.get("route_root_path", scope.get("root_path", ""))
-    if settings.main.root_path is None:
-        # use the default root path from the app, which seems to also include the path
-        # if we are mounted under a path
-        root_path = root_path_asgi
-        logger.debug("root_path: %s", root_path)
-        # or use the script-name header, for instance when running under a reverse proxy
-        script_name = request.headers.get("script-name")
-        if script_name:
-            logger.debug("override root_path using script-name header from %s to %s", root_path, script_name)
-            root_path = script_name
-        script_name = request.headers.get("x-script-name")
-        if script_name:
-            logger.debug("override root_path using x-script-name header from %s to %s", root_path, script_name)
-            root_path = script_name
-        settings.main.root_path = root_path
+    root_path, varies_by_script_name = _resolve_request_root_path(scope, request.headers)
+    # Never write request-derived base_url into process-global settings.main.base_url.
+    request_base_url = settings.main.base_url or str(request.base_url)
+    session_base_url = _resolve_request_base_url(request, root_path)
 
     # lets be flexible about the trailing slash
     # TODO: maybe we should be more strict about the trailing slash
-    naked_root_path = settings.main.root_path.rstrip("/")
-    naked_base_url = settings.main.base_url.rstrip("/")
+    naked_root_path = root_path.rstrip("/")
+    naked_base_url = request_base_url.rstrip("/")
     if not naked_base_url.endswith(naked_root_path):
         msg = f"""base url {naked_base_url!r} does not end with root path {naked_root_path!r}
 
@@ -651,10 +704,10 @@ This could be a configuration mismatch behind a reverse proxy and can cause issu
 See also https://solara.dev/documentation/getting_started/deploying/self-hosted
 """
         if "script-name" in request.headers:
-            msg += f"""It looks like the reverse proxy sets the script-name header to {request.headers["script-name"]!r}
+            msg += f"""It looks like the reverse proxy sets the script-name header to {server.truncate_log_value(request.headers["script-name"])!r}
 """
         if "x-script-name" in request.headers:
-            msg += f"""It looks like the reverse proxy sets the x-script-name header to {request.headers["x-script-name"]!r}
+            msg += f"""It looks like the reverse proxy sets the x-script-name header to {server.truncate_log_value(request.headers["x-script-name"])!r}
 """
         if configured_root_path:
             msg += f"""It looks like the root path was configured to {configured_root_path!r} in the settings
@@ -667,9 +720,9 @@ See also https://solara.dev/documentation/getting_started/deploying/self-hosted
         port = request.base_url.port
         ports = {"http": 80, "https": 443}
         expected_origin = f"{forwarded_proto}://{forwarded_host}"
-        if port and port != ports[forwarded_proto]:
+        if port and port != ports.get(forwarded_proto):
             expected_origin += f":{port}"
-        starlette_origin = settings.main.base_url
+        starlette_origin = request_base_url
         # strip off trailing / because we compare to the naked root path
         starlette_origin = starlette_origin.rstrip("/")
         if naked_root_path:
@@ -702,7 +755,11 @@ See also https://solara.dev/documentation/getting_started/deploying/self-hosted
         return await login(request)
 
     response = HTMLResponse(content=content)
+    if varies_by_script_name:
+        response.headers.add_vary_header("Script-Name")
+        response.headers.add_vary_header("X-Script-Name")
     session_id = server.get_session_id_cookie(request.cookies) or str(uuid4())
+    server.set_session_request_urls(session_id, root_path=root_path, base_url=session_base_url)
     samesite = "lax"
     secure = False
     httponly = settings.session.http_only

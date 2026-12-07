@@ -42,7 +42,7 @@
 
     <script id="jupyter-config-data" type="application/json">
     {
-        "baseUrl": "{{jupyter_root_path}}/",
+        "baseUrl": {{ (jupyter_root_path ~ "/") | tojson | safe }},
         "kernelId": "1234"
     }
     </script>
@@ -505,7 +505,7 @@
         {% endif -%}
         nbextensionHashes = {{ resources.nbextensions_hashes | tojson | safe }};
         requirejs.config({
-            baseUrl: '{{jupyter_root_path}}',
+            baseUrl: {{ jupyter_root_path | tojson | safe }},
             waitSeconds: 3000,
             map: {
                 '*': {
@@ -540,7 +540,7 @@
             });
         requirejs([
             {% for ext in resources.nbextensions if ext != 'jupyter-vuetify/extension' and ext != 'jupyter-vue/extension' -%}
-        "{{jupyter_root_path}}/nbextensions/{{ ext }}.js",
+        {{ (jupyter_root_path ~ "/nbextensions/" ~ ext ~ ".js") | tojson | safe }},
             {% endfor %}
         ]);
         (async function () {

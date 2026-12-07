@@ -259,6 +259,13 @@ An alternative to using the `X-Script-Name` header with uvicorn, would be to pas
 $ SOLARA_APP=sol.py uvicorn --workers 1 --root-path /solara -b 0.0.0.0:8765 solara.server.starlette:app
 ```
 
+Prefer setting `SOLARA_ROOT_PATH` (or `--root-path` for uvicorn) when the subpath is fixed.
+Set `SOLARA_ROOT_PATH=""` when the app runs at the domain root so Solara ignores `Script-Name` and `X-Script-Name` headers.
+When `SOLARA_ROOT_PATH` and ASGI `root_path` are unset, Solara reads `X-Script-Name` or `Script-Name` per request and per session and never stores the value process-wide.
+Make sure your reverse proxy sends the header on the websocket request too, not only on the HTML request.
+Solara accepts only plain absolute paths that start with one `/` and ignores other values.
+Set `SOLARA_ROOT_PATH` if code running outside a request or kernel session needs the prefix.
+
 In the case of an [OAuth setup](https://solara.dev/documentation/advanced/enterprise/oauth) it is important to make sure that the `X-Forwarded-Proto` and `Host` headers are forwarded correctly.
 If you are running uvicorn (the default if you use `solara run ...`) you will need to configure uvicorn to trust these headers using e.g.:
 
