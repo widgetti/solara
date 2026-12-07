@@ -7,7 +7,7 @@ import os
 import sys
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union, cast
+from typing import Any, Callable, Dict, Optional, Tuple, Union, cast
 
 import ipyvue
 import ipyvuetify as v
@@ -111,7 +111,7 @@ def _get_style_template_store() -> _StyleStore:
     return template_mod.template_registry, _global_style_active_counts, _global_style_idle_hashes
 
 
-def _acquire_style_template(css_hash: str, template_str: str) -> Tuple[ipyvue.Template, Optional[_StyleStore]]:
+def _acquire_style_template(css_hash: str, template_str: str, *, use_dict_widget: bool = False) -> Tuple[Any, Optional[_StyleStore]]:
     store = _get_style_template_store()
     registry, active_counts, idle_hashes = store
     registry_key = _STYLE_REGISTRY_PREFIX + css_hash
@@ -124,7 +124,14 @@ def _acquire_style_template(css_hash: str, template_str: str) -> Tuple[ipyvue.Te
     kwargs: Dict[str, Any] = {"template": template_str}
     if _HAS_SOURCE_URL:
         kwargs["source_url"] = f"solara-style-{css_hash[:12]}.vue"
-    template = ipyvue.Template(**kwargs)
+    template = None
+    if use_dict_widget:
+        # Avoid importing solara.server.fast_widget from solara.components; caller already imported it.
+        fw = sys.modules.get("solara.server.fast_widget")
+        if fw is not None:
+            template = fw.create_dict_widget(ipyvue.Template, kwargs)
+    if template is None:
+        template = ipyvue.Template(**kwargs)
     if _is_cacheable_comm(template.comm):
         registry[registry_key] = template
         active_counts[css_hash] = active_counts.get(css_hash, 0) + 1
@@ -132,7 +139,7 @@ def _acquire_style_template(css_hash: str, template_str: str) -> Tuple[ipyvue.Te
     return template, None
 
 
-def _release_style_template(css_hash: Optional[str], template: ipyvue.Template, store: Optional[_StyleStore]) -> None:
+def _release_style_template(css_hash: Optional[str], template: Any, store: Optional[_StyleStore]) -> None:
     if store is None or css_hash is None:
         if template.comm is not None:
             template.close()
@@ -169,6 +176,7 @@ class _StyleWidget(v.VuetifyTemplate):
     style_template = traitlets.Unicode("")
 
     def __init__(self, *args: Any, **kwargs: Any):
+        # Keep in sync with _fast_widget_prepare below.
         self._acquired_style_hash: Optional[str] = None
         self._acquired_template: Optional[ipyvue.Template] = None
         self._acquired_store: Optional[_StyleStore] = None
@@ -186,6 +194,16 @@ class _StyleWidget(v.VuetifyTemplate):
             self._release_acquired_template()
             raise
 
+    @classmethod
+    def _fast_widget_prepare(cls, state: Dict[str, Any]) -> Optional[Callable[[], None]]:
+        style_hash = state.get("style_hash", "")
+        style_template = state.get("style_template", "")
+        if style_hash and style_template and "template" not in state:
+            template, store = _acquire_style_template(style_hash, style_template, use_dict_widget=True)
+            state["template"] = template
+            return functools.partial(_release_style_template, style_hash, template, store)
+        return None
+
     def _release_acquired_template(self) -> None:
         if self._acquired_template is None:
             return
@@ -198,6 +216,7 @@ class _StyleWidget(v.VuetifyTemplate):
         _release_style_template(style_hash, template, store)
 
     def close(self) -> None:
+        # Keep in sync with the cleanup returned by _fast_widget_prepare.
         try:
             super().close()
         finally:

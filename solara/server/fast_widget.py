@@ -203,10 +203,11 @@ def is_eligible(cls: Any) -> bool:
         _tpl_mod.Template.close,
         _vcr_mod.VueComponent.close,
     )
+    fast_prepare = cls.__dict__.get("_fast_widget_prepare")
+    has_fast_hook = isinstance(fast_prepare, (classmethod, staticmethod)) or callable(fast_prepare)
     ok = (
         issubclass(cls, (_vw_mod.VueWidget, _vtw_mod.VueTemplate, _tpl_mod.Template, _vcr_mod.VueComponent))
-        and cls_any.__init__ in _SAFE_INITS
-        and cls_any.close in safe_closes
+        and (has_fast_hook or (cls_any.__init__ in _SAFE_INITS and cls_any.close in safe_closes))
         and not any("sync_ref" in t.metadata for t in cls_any.class_traits().values())
     )
     if ok:
@@ -261,6 +262,7 @@ class FastWidgetSchema:
         "large_str_props",
         "template_abs_path",
         "_tpl_content",
+        "has_fast_prepare",
     )
 
     def __init__(self, cls: Any) -> None:
@@ -268,6 +270,8 @@ class FastWidgetSchema:
         self._cls_ref = weakref.ref(cls)
         self.is_vue_template = issubclass(cls, _vtw_mod.VueTemplate)
         self.is_vue_widget = issubclass(cls, _vw_mod.VueWidget)
+        # Store only a bool here: a bound classmethod would retain cls strongly and defeat _SCHEMA_CACHE.
+        self.has_fast_prepare: bool = "_fast_widget_prepare" in cls.__dict__
         all_traits = cls.class_traits()
         sync_traits = cls.class_traits(sync=True)
         self.all_names = frozenset(all_traits)
@@ -464,6 +468,7 @@ class DictWidget:
         "_pending",
         "_closed",
         "_react_meta",
+        "_on_close",
         "__weakref__",
     )
     _schema: FastWidgetSchema
@@ -478,6 +483,7 @@ class DictWidget:
     _pending: set[str] | None
     _closed: bool
     _react_meta: dict[str, Any] | None
+    _on_close: Callable[[], None] | None
     target_name = "jupyter.widget"
     target_module = None
     _cross_validation_lock = False
@@ -497,6 +503,7 @@ class DictWidget:
         object.__setattr__(self, "_pending", None)
         object.__setattr__(self, "_closed", False)
         object.__setattr__(self, "_react_meta", None)
+        object.__setattr__(self, "_on_close", None)
 
     @property
     def model_id(self) -> str:
@@ -762,20 +769,26 @@ class DictWidget:
         if self._closed:
             return
         self._closed = True
-        ctx = self._ctx_ref() if self._ctx_ref is not None else _get_current_context_safe()
-        if ctx is not None:
-            ctx.widgets.pop(self._model_id, None)
-        k = self._kernel
-        if k is not None and k.comm_manager is not None:
-            k.comm_manager.comms.pop(self._model_id, None)
-        if send_wire and k is not None and k.session is not None and k.session.websockets:
-            _emit_close(k, self._model_id)
-        self._state.clear()
-        self._observers = None
-        self._events_map = None
-        self._kernel = None
-        self._ctx_ref = None
-        self._rc = None
+        on_close = self._on_close
+        self._on_close = None
+        try:
+            ctx = self._ctx_ref() if self._ctx_ref is not None else _get_current_context_safe()
+            if ctx is not None:
+                ctx.widgets.pop(self._model_id, None)
+            k = self._kernel
+            if k is not None and k.comm_manager is not None:
+                k.comm_manager.comms.pop(self._model_id, None)
+            if send_wire and k is not None and k.session is not None and k.session.websockets:
+                _emit_close(k, self._model_id)
+            self._state.clear()
+            self._observers = None
+            self._events_map = None
+            self._kernel = None
+            self._ctx_ref = None
+            self._rc = None
+        finally:
+            if on_close is not None:
+                on_close()
 
 
 def _emit_full_state(w: DictWidget) -> None:
@@ -840,42 +853,57 @@ def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> Dict
         return None
     sc = get_schema(cls)
     state = dict(kwargs)
-    if sc.is_vue_template and sc.template_abs_path and "template" not in state:
-        tw = ctx.templates.get(sc.template_abs_path)
-        if tw is None:
-            if _settings.main.mode != "production":
-                # In development mode, delegate to patched get_template so reload.watch_file registers.
-                tw = _tpl_mod.get_template(sc.template_abs_path)
-            else:
-                if sc._tpl_content is None:
-                    with open(sc.template_abs_path, encoding="utf-8") as f:
-                        sc._tpl_content = f.read()
-                tw = create_dict_widget(_tpl_mod.Template, {"template": sc._tpl_content}, rc=rc)
-                if tw is not None:
-                    ctx.templates[sc.template_abs_path] = tw
-        if tw is not None:
-            state["template"] = tw
+    on_close: Callable[[], None] | None = None
+    if sc.has_fast_prepare:
+        on_close = cls._fast_widget_prepare(state)
+    cid: str | None = None
+    try:
+        if sc.is_vue_template and sc.template_abs_path and "template" not in state:
+            tw = ctx.templates.get(sc.template_abs_path)
+            if tw is None:
+                if _settings.main.mode != "production":
+                    # In development mode, delegate to patched get_template so reload.watch_file registers.
+                    tw = _tpl_mod.get_template(sc.template_abs_path)
+                else:
+                    if sc._tpl_content is None:
+                        with open(sc.template_abs_path, encoding="utf-8") as f:
+                            sc._tpl_content = f.read()
+                    tw = create_dict_widget(_tpl_mod.Template, {"template": sc._tpl_content}, rc=rc)
+                    if tw is not None:
+                        ctx.templates[sc.template_abs_path] = tw
+            if tw is not None:
+                state["template"] = tw
 
-    cid = _next_widget_id()
-    w = DictWidget(sc, cid, state, kernel, ctx=ctx, rc=rc)
-    ctx.widgets[cid] = w
-    if kernel.comm_manager is not None:
-        kernel.comm_manager.comms[cid] = w
-    if kernel.session is not None and kernel.session.websockets:
-        passed = frozenset(k for k in state if k in sc.sync_set)
-        parts = [f'"{k}":{_encode_val(sc, k, state[k], w)}' for k in passed]
-        joined_parts = ",".join(parts)
-        tail = sc.get_tail(passed, trimmed=True)
-        body = (joined_parts + "," + tail) if (joined_parts and tail) else (joined_parts or tail)
-        mid = _next_msg_id()
-        msg = (
-            f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_open",{_env_prefix(kernel)}}},'
-            f'"msg_id":"{mid}","msg_type":"comm_open","parent_header":{{}},'
-            f'"content":{{"data":{{"state":{{{body}}},"buffer_paths":[]}},'
-            f'"comm_id":"{cid}","target_name":"jupyter.widget","target_module":null}},'
-            f'"metadata":{{"version":"2.1.0"}},"channel":"iopub"}}'
-        )
-        _send_ws_message(kernel, msg)
+        cid = _next_widget_id()
+        w = DictWidget(sc, cid, state, kernel, ctx=ctx, rc=rc)
+        ctx.widgets[cid] = w
+        if kernel.comm_manager is not None:
+            kernel.comm_manager.comms[cid] = w
+        if kernel.session is not None and kernel.session.websockets:
+            passed = frozenset(k for k in state if k in sc.sync_set)
+            parts = [f'"{k}":{_encode_val(sc, k, state[k], w)}' for k in passed]
+            joined_parts = ",".join(parts)
+            tail = sc.get_tail(passed, trimmed=True)
+            body = (joined_parts + "," + tail) if (joined_parts and tail) else (joined_parts or tail)
+            mid = _next_msg_id()
+            msg = (
+                f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_open",{_env_prefix(kernel)}}},'
+                f'"msg_id":"{mid}","msg_type":"comm_open","parent_header":{{}},'
+                f'"content":{{"data":{{"state":{{{body}}},"buffer_paths":[]}},'
+                f'"comm_id":"{cid}","target_name":"jupyter.widget","target_module":null}},'
+                f'"metadata":{{"version":"2.1.0"}},"channel":"iopub"}}'
+            )
+            _send_ws_message(kernel, msg)
+        w._on_close = on_close
+        on_close = None
+    except Exception:
+        if cid is not None:
+            ctx.widgets.pop(cid, None)
+            if kernel.comm_manager is not None:
+                kernel.comm_manager.comms.pop(cid, None)
+        if on_close is not None:
+            on_close()
+        raise
     return w
 
 
