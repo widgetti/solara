@@ -36,7 +36,7 @@ from solara.lab import headers
 
 @solara.component
 def Page():
-    solara.Markdown(f"Your 'user-agent' is: {headers.value['user-agent']}")
+    solara.Markdown(f"Your 'user-agent' is: {headers.value['user-agent']}", unsafe_allow_html=False)
 
 ```
 

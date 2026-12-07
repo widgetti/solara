@@ -190,7 +190,7 @@ def test_routes_directory():
     title = rc._find(TitleWidget).widget
     assert "Some Markdown" == title.title
     template = rc._find(v.VuetifyTemplate)[-1].widget
-    assert "renders to highlighted Python code" in template.template
+    assert "renders to highlighted Python code" in template.html
 
     nav.location = "/some-other-python-script"
     alert = rc._find(v.Alert).widget
@@ -242,7 +242,7 @@ def test_routes_regular_widgets():
     nav = rc.find(solara.widgets.Navigator).widget
 
     html = rc.find(v.VuetifyTemplate)[-1].widget
-    assert "regular ipywidget" in html.template
+    assert "regular ipywidget" in html.html
 
     nav.location = "/views"
     rc.find(widgets.Button, description="Never viewed").widget.click()

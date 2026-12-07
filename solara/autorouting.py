@@ -216,6 +216,19 @@ def RenderPage(main_name: str = "Page"):
         path = cast(Path, route_current.data)
         if path.suffix == ".md":
             component = route_current.component or solara.Markdown
+            md_kwargs: Dict[str, Any] = {"unsafe_solara_execute": True}
+            target_fn = getattr(component, "func", component)
+            try:
+                sig = inspect.signature(target_fn)
+            except (TypeError, ValueError):
+                sig = None
+            if sig is not None:
+                param = sig.parameters.get("unsafe_allow_html")
+                accepts_kw = (param is not None and param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)) or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+                if accepts_kw:
+                    md_kwargs["unsafe_allow_html"] = True
             with solara.HBox() as navigation:
                 if routes_siblings_index > 0:
                     prev = routes_siblings[routes_siblings_index - 1]
@@ -235,9 +248,9 @@ def RenderPage(main_name: str = "Page"):
                         solara.Button(
                             icon_name="mdi-pencil", icon=True, href=url, target="_blank", style={"position": "absolute", "top": "0px", "right": "0px"}
                         )
-                    component(path.read_text(encoding="utf-8"), unsafe_solara_execute=True)
+                    component(path.read_text(encoding="utf-8"), **md_kwargs)
             else:
-                content = component(path.read_text(encoding="utf-8"), unsafe_solara_execute=True)
+                content = component(path.read_text(encoding="utf-8"), **md_kwargs)
 
             main = solara.Div(
                 classes=["solara-autorouter-content"],

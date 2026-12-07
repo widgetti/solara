@@ -66,7 +66,7 @@ def Page():
                     user=item["user"],
                     name=item["name"],
                 ):
-                    solara.Markdown(item["message"])
+                    solara.Markdown(item["message"], unsafe_allow_html=False)
         solara.lab.ChatInput(send_callback=send)
 ```
 
@@ -90,7 +90,7 @@ def CustomMessage(
 ):
     with solara.Column(gap=0):
         with solara.Row():
-            solara.Markdown(f"**{name}**: {message}")
+            solara.Markdown(f"**{name}**: {message}", unsafe_allow_html=False)
         solara.v.Divider(style_="margin: 0;")
 
 @solara.component

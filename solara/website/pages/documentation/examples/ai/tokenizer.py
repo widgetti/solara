@@ -107,7 +107,7 @@ def Page():
         solara.InputText("Or convert space separated tokens to text:", value=tokens_ids_to_lookup, continuous_update=True)
         token_input = [int(span) for span in tokens_ids_to_lookup.value.split(" ") if span != ""]
         text_output = tokenizer.decode(token_input)
-        solara.Markdown(f"{text_output}")
+        solara.Markdown(f"{text_output}", unsafe_allow_html=False)
 
         solara.Markdown("## Search tokens")
         solara.InputText("Search for a token:", value=tokens_filter, continuous_update=True)

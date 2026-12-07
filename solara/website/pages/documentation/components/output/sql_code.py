@@ -83,7 +83,7 @@ def Page():
         solara.Info("No query")
 
     elif result.value is not None:
-        solara.Markdown(f"Result for query: `{query_executed}`")
+        solara.Markdown(f"Result for query: `{query_executed}`", unsafe_allow_html=False)
         df = result.value
         solara.DataFrame(df)
     elif query_executed is not None:

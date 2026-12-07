@@ -49,7 +49,7 @@ graph TD;
             solara.Markdown("# Renders like")
             with solara.Padding(2):
                 with rv.Sheet(elevation=2):
-                    solara.Markdown(markdown_text)
+                    solara.Markdown(markdown_text, unsafe_allow_html=False)
 
     return main
 

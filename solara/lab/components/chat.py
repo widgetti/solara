@@ -134,6 +134,11 @@ def ChatMessage(
     The ChatMessage component renders a message. Messages with `user=True` are rendered on the right side of the screen,
     all others on the left.
 
+    ## Security
+
+    String entries in `children` are rendered with `solara.Markdown`, which sanitizes raw HTML and dangerous URL schemes by default (`unsafe_allow_html=False`).
+    When rendering user or language model messages with custom child components, keep `unsafe_allow_html=False` on `solara.Markdown` or use `solara.Text`.
+
     # Arguments
 
     * `children`: A list of child components.
@@ -167,7 +172,7 @@ def ChatMessage(
             with solara.v.Avatar(color=avatar_background_color if avatar_background_color is not None else color):
                 if avatar is None and name is not None:
                     initials = "".join([word[:1] for word in name.split(" ")])
-                    solara.HTML(tag="span", unsafe_innerHTML=initials, classes=["headline"])
+                    solara.Text(initials, classes=["headline"])
                 elif isinstance(avatar, solara.Element):
                     solara.display(avatar)
                 elif isinstance(avatar, str) and avatar.startswith("mdi-"):

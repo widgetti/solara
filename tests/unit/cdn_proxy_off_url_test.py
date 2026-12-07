@@ -44,8 +44,7 @@ def test_proxy_off_widgets_strip_trailing_slash(monkeypatch):
     assert sql_code_mod.SqlCodeWidget().cdn == "https://cdn.jsdelivr.net/npm"
     assert widgets_mod.VegaLite().cdn == "https://cdn.jsdelivr.net/npm"
     assert widgets_mod.GridLayout().cdn == "https://cdn.jsdelivr.net/npm"
-    assert "'https://cdn.jsdelivr.net/npm'" in markdown_mod._markdown_template("<p>hi</p>")
-    assert "'https://cdn.jsdelivr.net/npm/'" not in markdown_mod._markdown_template("<p>hi</p>")
+    assert markdown_mod.MarkdownWidget().cdn == "https://cdn.jsdelivr.net/npm"
 
 
 def test_get_cdn_url_handles_with_and_without_trailing_slash(monkeypatch):

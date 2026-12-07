@@ -71,6 +71,7 @@ markdown = [
     "markdown",
     "pymdown-extensions",
     "pygments",
+    "nh3>=0.2.13",
 ]
 
 cache = [
