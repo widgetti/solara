@@ -733,6 +733,7 @@ jobs:
           pytest tests/unit --timeout=60 --session-timeout=600 -v
 
   unit-test:
+    name: unit-test (${{ matrix.cache_id }})
     needs: [build]
     runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15-intel' || 'windows-latest') }}
     timeout-minutes: 15
@@ -856,7 +857,8 @@ jobs:
           mv solara _solara
           xdist_args=""
           if [ "${{ matrix.os }}" != "windows" ]; then
-            xdist_args="-n auto"
+            # 2 workers leaves CPU headroom on 4-core runners so timing-sensitive unit tests do not stall
+            xdist_args="-n 2"
           fi
           for pair in ${{ steps.install.outputs.RUN_LIST }}; do
             py="${pair%%:*}"

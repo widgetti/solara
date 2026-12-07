@@ -53,6 +53,8 @@ def test_kernel_max_per_session(monkeypatch):
 @pytest.mark.skipif(on_windows, reason="This test is flaky on Windows")
 async def test_kernel_lifecycle_reconnect_simple(short_cull_timeout):
     # a reconnect should be possible within the reconnect window
+    # 0.5s gives loaded CI runners headroom so sleep(0.01) cannot outlive the cull window
+    solara.server.settings.kernel.cull_timeout = "0.5s"
     websocket = Mock()
     context = kernel_context.initialize_virtual_kernel("session-id-1", "kernel-id-1", websocket)
     connection_1 = context.page_connect("page-id-1")
@@ -123,6 +125,8 @@ async def test_kernel_lifecycle_reconnect_before_the_cull_task_runs(short_cull_t
 @pytest.mark.skipif(on_windows, reason="This test is flaky on Windows")
 async def test_kernel_lifecycle_double_disconnect(short_cull_timeout):
     # a reconnect should be possible within the reconnect window
+    # 0.5s gives loaded CI runners headroom so sleep(0.1) cannot outlive the first cull window
+    solara.server.settings.kernel.cull_timeout = "0.5s"
     websocket = Mock()
     context = kernel_context.initialize_virtual_kernel("session-id-1", "kernel-id-1", websocket)
     connection_1 = context.page_connect("page-id-1")
@@ -142,14 +146,14 @@ async def test_kernel_lifecycle_double_disconnect(short_cull_timeout):
         await cull_task1
     # the CancelledError above is the real proof of cancellation; the time bound only guards
     # against having waited out a full cull window, so keep it loose for loaded CI runners
-    assert (time.time() - t_disconnect_page_2) < 0.15, "should be cancelled quickly"
+    assert (time.time() - t_disconnect_page_2) < 0.4, "should be cancelled quickly"
 
     assert not context.closed_event.is_set()
     await cull_task2
     assert context.closed_event.is_set()
-    # the context should be closed AFTER the 0.2s cull window; no tight upper bound, a loaded
+    # the context should be closed AFTER the 0.5s cull window; no tight upper bound, a loaded
     # runner can delay the wakeup well beyond the window
-    assert 1.0 >= (time.time() - t0_disconnect_page_2) >= 0.2
+    assert 2.0 >= (time.time() - t0_disconnect_page_2) >= 0.5
 
 
 @pytest.mark.skipif(on_windows, reason="This test is flaky on Windows")
