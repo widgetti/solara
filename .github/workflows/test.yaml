@@ -308,7 +308,7 @@ jobs:
         # is shorter than the timeout of playwright, we get no good error message, summary: always keep above 30!
         # -n 3: keep in sync with the port spacing in tests/integration/conftest.py — more workers
         # would put ports outside the valid auth0 callback range (18765-18770)
-        run: pytest tests/integration -n 3 --timeout=120 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
+        run: pytest tests/integration -n 3 --dist=loadgroup --timeout=120 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
         if: always()
@@ -452,7 +452,7 @@ jobs:
         # 'select two dates' label there), the reconnect dialog, the auth0 login
         # flow and ipyreact module hot reload (fixed in ipyvue, drop this one
         # once that ships). Shrink this list, do not grow it.
-        run: pytest tests/integration -n 3 --deselect tests/integration/api_test.py::test_api_file_browser --deselect tests/integration/api_test.py::test_api_style --deselect tests/integration/api_test.py::test_api_cross_filter_select --deselect tests/integration/api_test.py::test_dataframe --deselect tests/integration/router_test.py::test_docs_basics --deselect tests/integration/server_test.py::test_docs_routes --deselect tests/integration/input_date_test.py::test_input_date_range --deselect tests/integration/reconnect_test.py::test_reconnect_fail --deselect tests/integration/enterprise/oauth_test.py::test_oauth_from_app_auth0 --deselect tests/integration/esm_test.py::test_ipyreact_module_hot_reload --timeout=120 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
+        run: pytest tests/integration -n 3 --dist=loadgroup --deselect tests/integration/api_test.py::test_api_file_browser --deselect tests/integration/api_test.py::test_api_style --deselect tests/integration/api_test.py::test_api_cross_filter_select --deselect tests/integration/api_test.py::test_dataframe --deselect tests/integration/router_test.py::test_docs_basics --deselect tests/integration/server_test.py::test_docs_routes --deselect tests/integration/input_date_test.py::test_input_date_range --deselect tests/integration/reconnect_test.py::test_reconnect_fail --deselect tests/integration/enterprise/oauth_test.py::test_oauth_from_app_auth0 --deselect tests/integration/esm_test.py::test_ipyreact_module_hot_reload --timeout=120 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
         if: always()
@@ -733,20 +733,29 @@ jobs:
         include:
           - os: ubuntu
             pythons: "3.8 3.12"
+            uv_python: ""
             cache_id: "ubuntu"
             lock_glob: "osubuntu-*.txt"
           - os: macos
-            pythons: "3.8 3.12"
-            cache_id: "macos"
-            lock_glob: "osmacos-*.txt"
+            pythons: "3.8"
+            uv_python: "3.8"
+            cache_id: "macos-3.8"
+            lock_glob: "osmacos-python3.8-ipywidgets*.txt"
+          - os: macos
+            pythons: "3.12"
+            uv_python: "3.12"
+            cache_id: "macos-3.12"
+            lock_glob: "osmacos-python3.12-ipywidgets*.txt"
           - os: windows
             pythons: "3.8"
+            uv_python: "3.8"
             cache_id: "windows-3.8"
-            lock_glob: "oswindows-python3.8-*.txt"
+            lock_glob: "oswindows-python3.8-ipywidgets*.txt"
           - os: windows
             pythons: "3.12"
+            uv_python: "3.12"
             cache_id: "windows-3.12"
-            lock_glob: "oswindows-python3.12-*.txt"
+            lock_glob: "oswindows-python3.12-ipywidgets*.txt"
 
     steps:
       - uses: actions/checkout@v6
@@ -754,6 +763,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          python-version: ${{ matrix.uv_python }}
           cache-local-path: ${{ runner.temp }}/uv-cache
           cache-dependency-glob: ".ci-package-locks/unit/${{ matrix.lock_glob }}"
           cache-suffix: unit-${{ matrix.cache_id }}

@@ -120,6 +120,15 @@ TEST_PORT = int(os.environ.get("PORT", "18765")) + int(worker[2:]) * 2
 
 
 def pytest_collection_modifyitems(config, items):
+    # Keep tests that share a heavy ipywidgets_runner subprocess (jupyter_lab, voila,
+    # jupyter_notebook, solara) on the same xdist worker so each runner starts once per shard
+    # instead of once per worker (used with --dist=loadgroup).
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        if callspec and "ipywidgets_runner" in callspec.params:
+            runner = callspec.params["ipywidgets_runner"]
+            item.add_marker(pytest.mark.xdist_group(f"runner-{runner}"))
+
     shard_spec = os.environ.get("SOLARA_TEST_SHARD", "").strip()
     if not shard_spec:
         return
@@ -128,17 +137,28 @@ def pytest_collection_modifyitems(config, items):
     shard_total = int(total_str)
     if not (0 <= shard_index < shard_total):
         raise ValueError(f"SOLARA_TEST_SHARD must be 1..{shard_total}/{shard_total}, got {shard_spec!r}")
-    # Group tests that differ only by the flask/starlette server parameter so paired heavy tests
-    # split across opposite shards while preserving original collection order within each shard.
+
+    # Assign each ipywidgets_runner type to a single shard so neither shard pays startup costs
+    # for all four subprocess runners, and split paired flask/starlette tests across shards.
+    runner_order = ["jupyter_lab", "voila", "jupyter_notebook", "solara"]
+    keep_indices: Set[int] = set()
     groups: Dict[str, List[int]] = {}
     for idx, item in enumerate(items):
-        base = re.sub(r"\[(flask|starlette)(?=[-\]])", "[SERVER", item.nodeid)
-        groups.setdefault(base, []).append(idx)
-    keep_indices: Set[int] = set()
+        callspec = getattr(item, "callspec", None)
+        if callspec and "ipywidgets_runner" in callspec.params:
+            runner = callspec.params["ipywidgets_runner"]
+            r_idx = runner_order.index(runner) if runner in runner_order else sum(ord(c) for c in runner)
+            if r_idx % shard_total == shard_index:
+                keep_indices.add(idx)
+        else:
+            base = re.sub(r"\[(flask|starlette)(?=[-\]])", "[SERVER", item.nodeid)
+            groups.setdefault(base, []).append(idx)
+
     for group_idx, member_indices in enumerate(groups.values()):
         for member_pos, idx in enumerate(member_indices):
             if (group_idx + member_pos) % shard_total == shard_index:
                 keep_indices.add(idx)
+
     selected = [item for idx, item in enumerate(items) if idx in keep_indices]
     deselected = [item for idx, item in enumerate(items) if idx not in keep_indices]
     if deselected:

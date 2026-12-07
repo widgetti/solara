@@ -119,7 +119,8 @@ def test_embedded_sidebar(ipywidgets_runner, page_session: playwright.sync_api.P
         display(_AppLayoutEmbed(children=[Content()]))
 
     ipywidgets_runner(kernel_code)
-    expect(page_session.get_by_text("Embedded title", exact=True)).to_be_visible()
+    # JupyterLab and Jupyter Notebook can take >5s to import solara and render on loaded CI runners
+    expect(page_session.get_by_text("Embedded title", exact=True)).to_be_visible(timeout=30_000)
     count = page_session.locator(".embedded-sidebar-count")
     expect(count).to_have_text("Count: 0")
     activator = page_session.locator(".v-toolbar .v-app-bar-nav-icon, .v-toolbar .v-app-bar__nav-icon")
