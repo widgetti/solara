@@ -232,6 +232,9 @@ class Server(BaseSettings):
     # Requires uvicorn's websockets implementation; falls back to the default
     # path (with a log message) when unavailable. See starlette.py.
     sync_ws_write: bool = False
+    # widget implementation for eligible ipyvue widgets (SOLARA_SERVER_WIDGET_BACKEND).
+    # "default" uses standard ipywidgets; "fast" uses lightweight __slots__ DictWidget proxies.
+    widget_backend: str = "default"
 
     class Config:
         env_prefix = "solara_server_"
@@ -280,6 +283,9 @@ kernel = Kernel()
 state = State()
 # fail early
 solara.util.parse_timedelta(kernel.cull_timeout)
+VALID_WIDGET_BACKENDS = ("default", "fast")
+if server.widget_backend not in VALID_WIDGET_BACKENDS:
+    raise ValueError(f"Unknown SOLARA_SERVER_WIDGET_BACKEND={server.widget_backend!r}; expected one of {VALID_WIDGET_BACKENDS}")
 
 if settings.assets.proxy:
     try:
