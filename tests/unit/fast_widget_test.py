@@ -8,10 +8,12 @@ from typing import Any, List
 import ipyvue
 import ipyvuetify as v
 import ipywidgets as widgets
+import pytest
 import reacton.ipyvue
 import traitlets
 
 import solara
+import solara.components.style as style_mod
 from solara.server import fast_widget, kernel, kernel_context, settings
 
 
@@ -303,5 +305,156 @@ def test_dict_widget_inside_stock_container(monkeypatch):
             assert upd["content"]["data"]["state"]["children"] == [f"IPY_MODEL_{child.model_id}"]
             child.close()
             container.close()
+    finally:
+        ctx.close()
+
+
+def test_style_widget_dict_widget_eligibility_sharing_and_eviction(monkeypatch):
+    assert fast_widget.is_eligible(style_mod._StyleWidget)
+
+    class _CustomStyleSub(style_mod._StyleWidget):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+
+    assert not fast_widget.is_eligible(_CustomStyleSub)
+
+    monkeypatch.setattr(settings.server, "widget_backend", "fast")
+    monkeypatch.setattr(style_mod, "_MAX_IDLE_STYLE_TEMPLATES", 1)
+    fast_widget.install()
+
+    ws1 = _FakeWebSocket()
+    ws2 = _FakeWebSocket()
+    ctx1 = _make_context(ws1)
+    ctx2 = _make_context(ws2)
+
+    @solara.component
+    def TwoStyles(css: str):
+        with solara.Column():
+            solara.Style(css)
+            solara.Style(css)
+
+    try:
+        css_a = ".fast-style-a { color: red; }"
+        css_b = ".fast-style-b { color: blue; }"
+        css_c = ".fast-style-c { color: green; }"
+        with ctx1:
+            root1, rc1 = solara.render_fixed(TwoStyles(css_a), handle_error=False)
+            w_a1, w_a2 = root1.children[0], root1.children[1]
+            assert isinstance(w_a1, fast_widget.DictWidget)
+            assert isinstance(w_a2, fast_widget.DictWidget)
+            t_a = w_a1.template
+            assert isinstance(t_a, fast_widget.DictWidget)
+            assert t_a is w_a2.template
+            assert t_a.comm is not None
+            state = w_a1.get_state()
+            assert "style_hash" not in state
+            assert "style_template" not in state
+            assert state["template"] == f"IPY_MODEL_{t_a.model_id}"
+
+            # Template comm_open must precede the first _StyleWidget comm_open
+            opens = [json.loads(m)["content"]["comm_id"] for m in ws1.sent if json.loads(m)["msg_type"] == "comm_open"]
+            assert opens.index(t_a.model_id) < opens.index(w_a1.model_id)
+
+            # Mount and unmount css_b and css_c while css_a stays active: css_a must never evict
+            r_b, rc_b = solara.render_fixed(solara.Style(css_b), handle_error=False)
+            t_b = r_b.template
+            rc_b.close()
+            r_c, rc_c = solara.render_fixed(solara.Style(css_c), handle_error=False)
+            t_c = r_c.template
+            rc_c.close()
+
+            assert t_a.comm is not None
+            assert t_b.comm is None  # evicted (max_idle == 1)
+            assert t_c.comm is not None  # most recently idle
+
+            # Closing rc1 decrements ref count cleanly; double close must be idempotent
+            rc1.close()
+            w_a1.close()
+            assert t_a.comm is not None
+            assert t_c.comm is None  # evicted once css_a became idle
+            assert len(ctx1.user_dicts["solara_style_idle_hashes"]) == 1
+
+        # Separate kernel gets its own isolated template instance
+        with ctx2:
+            root2, rc2 = solara.render_fixed(TwoStyles(css_a), handle_error=False)
+            t2 = root2.children[0].template
+            assert isinstance(t2, fast_widget.DictWidget)
+            assert t2 is not t_a
+            assert t2.template == t_a.template
+            rc2.close()
+    finally:
+        ctx1.close()
+        ctx2.close()
+
+
+def test_style_widget_dict_widget_failure_releases_template(monkeypatch):
+    monkeypatch.setattr(settings.server, "widget_backend", "fast")
+    fast_widget.install()
+
+    ws = _FakeWebSocket()
+    ctx = _make_context(ws)
+    try:
+        with ctx:
+            css_hash, tpl_str = style_mod._hash_and_build_style_template(".fail-rollback { color: orange; }")
+            orig_send = fast_widget._send_ws_message
+            calls = {"n": 0}
+
+            def _fail_on_style_open(k, payload):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise RuntimeError("boom on style comm_open")
+                return orig_send(k, payload)
+
+            monkeypatch.setattr(fast_widget, "_send_ws_message", _fail_on_style_open)
+            with pytest.raises(RuntimeError, match="boom on style comm_open"):
+                fast_widget.create_dict_widget(
+                    style_mod._StyleWidget,
+                    {"style_hash": css_hash, "style_template": tpl_str},
+                )
+            active_counts = ctx.user_dicts.get("solara_style_active_counts", {})
+            assert active_counts.get(css_hash, 0) == 0
+            # Only the shared Template widget should remain registered in ctx.widgets
+            assert len(ctx.widgets) == 1
+    finally:
+        ctx.close()
+
+
+def test_fast_widget_prepare_does_not_retain_class_in_schema_cache():
+    class _TempHookWidget(v.VuetifyTemplate):
+        @classmethod
+        def _fast_widget_prepare(cls, state):
+            return None
+
+    ref = weakref.ref(_TempHookWidget)
+    assert fast_widget.is_eligible(_TempHookWidget)
+    sc = fast_widget.get_schema(_TempHookWidget)
+    assert sc.has_fast_prepare is True
+    del sc, _TempHookWidget
+    gc.collect()
+    assert ref() is None
+
+
+def test_style_widget_mixed_stock_and_fast_template_reuse(monkeypatch):
+    monkeypatch.setattr(settings.server, "widget_backend", "fast")
+    fast_widget.install()
+
+    ws = _FakeWebSocket()
+    ctx = _make_context(ws)
+    try:
+        css = ".mixed-reuse { color: teal; }"
+        with ctx:
+            # First render under fast backend caches a DictWidget Template
+            fast_root, rc_fast = solara.render_fixed(solara.Style(css), handle_error=False)
+            assert isinstance(fast_root, fast_widget.DictWidget)
+            assert isinstance(fast_root.template, fast_widget.DictWidget)
+
+            # Switching to default backend still reuses the cached DictWidget Template cleanly
+            monkeypatch.setattr(settings.server, "widget_backend", "default")
+            stock_root, rc_stock = solara.render_fixed(solara.Style(css), handle_error=False)
+            assert isinstance(stock_root, style_mod._StyleWidget)
+            assert stock_root.template is fast_root.template
+
+            rc_fast.close()
+            rc_stock.close()
     finally:
         ctx.close()
