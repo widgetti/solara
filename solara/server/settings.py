@@ -84,6 +84,10 @@ class Assets(BaseSettings):
     # where solara-assets2 installs its files. We only read from here, and pip owns these files,
     # so they stay apart from the cache, and from the files of the old solara-assets package.
     preinstalled_dir: Path = Path(prefix + "/share/solara-assets2/cdn/")
+    # serve only preinstalled and already-cached assets; never fetch from the upstream CDN
+    proxy_local_only: bool = False
+    proxy_cache_max_file_size: str = "50MB"
+    proxy_cache_max_size: str = "256MB"
     fontawesome_enabled: bool = True
     fontawesome_path: str = "/font-awesome@4.5.0/css/font-awesome.min.css"
     extra_locations: List[str] = []
@@ -302,8 +306,12 @@ solara.util.parse_timedelta(kernel.cull_timeout)
 VALID_WIDGET_BACKENDS = ("default", "fast")
 if server.widget_backend not in VALID_WIDGET_BACKENDS:
     raise ValueError(f"Unknown SOLARA_SERVER_WIDGET_BACKEND={server.widget_backend!r}; expected one of {VALID_WIDGET_BACKENDS}")
+if solara.util.parse_size(assets.proxy_cache_max_file_size) < 0:
+    raise ValueError("SOLARA_ASSETS_PROXY_CACHE_MAX_FILE_SIZE must be non-negative")
+if solara.util.parse_size(assets.proxy_cache_max_size) < 0:
+    raise ValueError("SOLARA_ASSETS_PROXY_CACHE_MAX_SIZE must be non-negative")
 
-if settings.assets.proxy:
+if settings.assets.proxy and not assets.proxy_local_only:
     try:
         assets.proxy_cache_dir.mkdir(exist_ok=True, parents=True)
     except OSError as e:

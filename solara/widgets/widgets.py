@@ -38,7 +38,7 @@ class VegaLite(v.VuetifyTemplate):
         import solara.settings
 
         if not solara.settings.assets.proxy:
-            return solara.settings.assets.cdn
+            return solara.settings.assets.cdn.rstrip("/")
 
 
 class Navigator(v.VuetifyTemplate):
@@ -67,7 +67,7 @@ class GridLayout(v.VuetifyTemplate):
         import solara.settings
 
         if not solara.settings.assets.proxy:
-            return solara.settings.assets.cdn
+            return solara.settings.assets.cdn.rstrip("/")
 
 
 class HTML(v.VuetifyTemplate):

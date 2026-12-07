@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import mimetypes
 import os
 import socket
 import socketserver
@@ -293,14 +292,35 @@ if solara.settings.assets.proxy:
     @blueprint.route(f"/{cdn_helper.cdn_url_path}/<path:path>")
     def cdn(path):
         if not allowed():
-            abort(401)
+            return flask.Response("Unauthorized", status=401, content_type="text/plain; charset=utf-8", headers=cdn_helper.get_security_headers())
         cache_directory = settings.assets.proxy_cache_dir
         try:
             content = cdn_helper.get_data(Path(cache_directory), path)
-        except PermissionError:
-            return flask.Response("not found", status=404)
-        mime = mimetypes.guess_type(path)
-        return flask.Response(content, mimetype=mime[0])
+        except Exception:
+            return flask.Response("not found", status=404, content_type="text/plain; charset=utf-8", headers=cdn_helper.get_security_headers())
+        content_type = cdn_helper.get_content_type(path)
+        return flask.Response(content, content_type=content_type, headers=cdn_helper.get_security_headers(content_type))
+
+    @blueprint.after_app_request
+    def _add_cdn_security_headers(response):
+        # Cover framework-generated responses (such as 405 Method Not Allowed and
+        # automatic OPTIONS) that never enter the cdn() view function.
+        cdn_prefix = f"/{cdn_helper.cdn_url_path}"
+        rel_path = request.path
+        try:
+            root_prefix = url_for("blueprint-solara.read_root").rstrip("/")
+            script_root = request.script_root.rstrip("/")
+            if script_root and root_prefix.startswith(script_root):
+                root_prefix = root_prefix[len(script_root) :]
+        except Exception:
+            root_prefix = ""
+        if root_prefix and rel_path.startswith(root_prefix):
+            rel_path = rel_path[len(root_prefix) :]
+        if rel_path == cdn_prefix or rel_path.startswith(cdn_prefix + "/"):
+            ct = response.content_type if response.status_code in (200, 206, 304) else None
+            for name, value in cdn_helper.get_security_headers(ct).items():
+                response.headers[name] = value
+        return response
 
 
 @blueprint.route("/", defaults={"path": ""})

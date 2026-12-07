@@ -93,7 +93,7 @@ def _markdown_template(
     import solara.settings
 
     if not solara.settings.assets.proxy:
-        cdn = solara.settings.assets.cdn
+        cdn = solara.settings.assets.cdn.rstrip("/")
 
     template = (
         """

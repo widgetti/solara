@@ -424,7 +424,7 @@ def read_root(
         # solara acts as a proxy
         cdn = f"{root_path}/_solara/cdn"
     else:
-        cdn = solara.settings.assets.cdn
+        cdn = solara.settings.assets.cdn.rstrip("/")
 
     if jupyter_root_path is None:
         jupyter_root_path = f"{root_path}/jupyter"

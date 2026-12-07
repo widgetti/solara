@@ -332,6 +332,27 @@ compression off:
 SOLARA_SERVER_HTTP_GZIP=false solara run sol.py --production
 ```
 
+### Asset proxy in production
+
+By default, Solara proxies npm assets under `/_solara/cdn/` and caches fetched files on disk up to `SOLARA_ASSETS_PROXY_CACHE_MAX_SIZE` (default `256MB`) with a per-file limit of `SOLARA_ASSETS_PROXY_CACHE_MAX_FILE_SIZE` (default `50MB`).
+Because any visitor can request npm paths through the proxy, choose one of these two setups for production:
+
+1. **Preinstalled local-only proxy (recommended):** Install `solara[assets]` and set `SOLARA_ASSETS_PROXY_LOCAL_ONLY=true`.
+   ```bash
+   pip install "solara[assets]"
+   SOLARA_ASSETS_PROXY_LOCAL_ONLY=true solara run sol.py --production
+   ```
+   The browser loads assets from your server's own origin without contacting jsDelivr.
+   The server serves only preinstalled `solara[assets]` files and files already in `proxy_cache_dir`, never fetches from the internet, and returns HTTP 404 for any missing path.
+   If your app uses third-party widget assets that are not included in `solara[assets]`, populate `proxy_cache_dir` first (for example by running the app once with local-only mode off and copying that cache directory into your deployment) so those assets do not return 404.
+   This also works when `proxy_cache_dir` is on a read-only filesystem.
+2. **Disable the proxy:** Set `SOLARA_ASSETS_PROXY=false`.
+   ```bash
+   SOLARA_ASSETS_PROXY=false solara run sol.py --production
+   ```
+   The server does not mount `/_solara/cdn/` and does not serve files from `solara[assets]`.
+   The browser loads all CDN assets directly from `SOLARA_ASSETS_CDN` (jsDelivr by default), so users must be able to reach that CDN directly.
+
 ### Asset caching
 
 Assets served under `/_solara/cdn/` (the CDN proxy, on by default in production)

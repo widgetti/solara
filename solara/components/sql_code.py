@@ -21,7 +21,7 @@ class SqlCodeWidget(ipyvue.VueTemplate):
         import solara.settings
 
         if not solara.settings.assets.proxy:
-            return solara.settings.assets.cdn
+            return solara.settings.assets.cdn.rstrip("/")
 
 
 @solara.component

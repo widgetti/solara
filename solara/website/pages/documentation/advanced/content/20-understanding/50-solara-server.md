@@ -120,6 +120,21 @@ By default, solara runs in development mode. This means, it will:
 
 To disabled all of these option, pass the `--production` flag, or set the environment variable `SOLARA_MODE=production`.
 
+## Asset proxy
+
+By default, Solara serves frontend assets under `/_solara/cdn/` by checking `proxy_cache_dir`, then preinstalled files (`solara[assets]`), and otherwise fetching from `SOLARA_ASSETS_CDN` (jsDelivr by default).
+You can control the proxy with these environment variables:
+
+* `SOLARA_ASSETS_PROXY`: Set to `false` to turn the proxy off completely.
+  With the proxy off, Solara does not mount `/_solara/cdn/` and does not serve preinstalled files from `solara[assets]`; browsers load assets directly from `SOLARA_ASSETS_CDN`.
+* `SOLARA_ASSETS_PROXY_LOCAL_ONLY`: Set to `true` (default `false`) to serve only preinstalled `solara[assets]` files and files already in `proxy_cache_dir`.
+  The server never fetches from the upstream CDN, and missing files return HTTP 404.
+* `SOLARA_ASSETS_PROXY_CACHE_DIR`: Directory for cached CDN files (defaults to `<prefix>/share/solara/cdn/`).
+* `SOLARA_ASSETS_PROXY_CACHE_MAX_FILE_SIZE`: Maximum size of a single fetched file (default `50MB`).
+  The server enforces this limit while streaming the download.
+* `SOLARA_ASSETS_PROXY_CACHE_MAX_SIZE`: Maximum total size of `proxy_cache_dir` (default `256MB`).
+  When the cache exceeds this limit, the server removes the least recently used cached files; preinstalled files in `solara-assets2` are never removed.
+
 ## Telemetry
 
 Solara uses Mixpanel to collect usage of the solara server. We track when a server is started, stopped and a daily report of the number of unique users and connections made. To opt out of mixpanel telemetry, either:

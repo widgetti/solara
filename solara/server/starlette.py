@@ -49,13 +49,13 @@ else:
     has_auth_support = False
 
 from starlette.applications import Starlette
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import HTTPConnection, Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route, WebSocketRoute
 from urllib.parse import parse_qs
 
@@ -68,7 +68,7 @@ from solara.server.threaded import ServerBase
 
 from . import app as appmod
 from . import compress, kernel_context, server, settings, telemetry, vue_templates, websocket
-from .cdn_helper import cdn_url_path, get_path
+from .cdn_helper import cdn_url_path, get_content_type, get_path, get_security_headers
 
 os.environ["SERVER_SOFTWARE"] = "solara/" + str(solara.__version__)
 limiter: Optional[anyio.CapacityLimiter] = None
@@ -862,20 +862,195 @@ class StaticAssets(StaticFilesOptionalAuth):
         return cast(List[Union[str, "os.PathLike[str]"]], directories)
 
 
+class _PinnedFileResponse(FileResponse):
+    """FileResponse that opens the file descriptor before sending HTTP response headers.
+
+    Prevents a concurrent cache eviction between stat() and open() from causing a
+    truncated 200 response: if the file vanished before open(), FileNotFoundError is
+    raised before http.response.start so StaticCdn can retry cleanly.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        send_header_only = scope["type"] == "http" and scope["method"].upper() == "HEAD"
+        file = await anyio.open_file(self.path, mode="rb")
+        try:
+            stat_result = os.fstat(file.wrapped.fileno())
+            self.set_stat_headers(stat_result)
+            self.headers["content-length"] = str(stat_result.st_size)
+            request_headers = Headers(scope=scope)
+            http_range = request_headers.get("range")
+            http_if_range = request_headers.get("if-range")
+
+            if (
+                self.status_code == 200
+                and http_range is not None
+                and scope["type"] == "http"
+                and scope["method"].upper() in ("GET", "HEAD")
+                and hasattr(self, "_parse_range_header")
+                and hasattr(self, "_should_use_range")
+                and (http_if_range is None or self._should_use_range(http_if_range))
+            ):
+                try:
+                    ranges = self._parse_range_header(http_range, stat_result.st_size)
+                except Exception as exc:
+                    if hasattr(exc, "max_size"):
+                        err_resp = PlainTextResponse(status_code=416, headers={"Content-Range": f"bytes */{exc.max_size}"})
+                    else:
+                        err_resp = PlainTextResponse(getattr(exc, "content", "Invalid Range"), status_code=400)
+                    await err_resp(scope, receive, send)
+                    return
+
+                if len(ranges) == 1:
+                    start, end = ranges[0]
+                    headers = MutableHeaders(raw=list(self.raw_headers))
+                    headers["content-range"] = f"bytes {start}-{end - 1}/{stat_result.st_size}"
+                    headers["content-length"] = str(end - start)
+                    await send({"type": "http.response.start", "status": 206, "headers": headers.raw})
+                    if send_header_only:
+                        await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    else:
+                        await file.seek(start)
+                        remaining = end - start
+                        while remaining > 0:
+                            chunk = await file.read(min(self.chunk_size, remaining))
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
+                            await send({"type": "http.response.body", "body": chunk, "more_body": remaining > 0})
+                        if remaining > 0:
+                            await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    return
+                elif len(ranges) > 1:
+                    # Multi-range: compute total length without reading body bytes, and stream parts in chunks.
+                    content_type_val = Headers(raw=self.raw_headers).get("content-type", "application/octet-stream")
+                    boundary = secrets.token_hex(13)
+                    part_headers = [
+                        (f"--{boundary}\r\nContent-Type: {content_type_val}\r\nContent-Range: bytes {start}-{end - 1}/{stat_result.st_size}\r\n\r\n").encode(
+                            "latin-1"
+                        )
+                        for start, end in ranges
+                    ]
+                    closing = f"--{boundary}--\r\n".encode("latin-1")
+                    total_length = sum(len(hdr) + (end - start) + 2 for hdr, (start, end) in zip(part_headers, ranges)) + len(closing)
+                    headers = MutableHeaders(raw=list(self.raw_headers))
+                    headers["content-type"] = f"multipart/byteranges; boundary={boundary}"
+                    headers["content-length"] = str(total_length)
+                    await send({"type": "http.response.start", "status": 206, "headers": headers.raw})
+                    if send_header_only:
+                        await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    else:
+                        for hdr, (start, end) in zip(part_headers, ranges):
+                            await send({"type": "http.response.body", "body": hdr, "more_body": True})
+                            await file.seek(start)
+                            remaining = end - start
+                            while remaining > 0:
+                                chunk = await file.read(min(self.chunk_size, remaining))
+                                if not chunk:
+                                    break
+                                remaining -= len(chunk)
+                                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                            await send({"type": "http.response.body", "body": b"\r\n", "more_body": True})
+                        await send({"type": "http.response.body", "body": closing, "more_body": False})
+                    return
+
+            await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+            if send_header_only:
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+            else:
+                more_body = True
+                while more_body:
+                    chunk = await file.read(self.chunk_size)
+                    more_body = len(chunk) == self.chunk_size
+                    await send({"type": "http.response.body", "body": chunk, "more_body": more_body})
+        finally:
+            with anyio.CancelScope(shield=True):
+                await file.aclose()
+        if self.background is not None:
+            await self.background()
+
+
 class StaticCdn(StaticFilesOptionalAuth):
+    def __init__(self, *args, check_dir: bool = False, **kwargs) -> None:
+        super().__init__(*args, check_dir=check_dir, **kwargs)
+
+    async def check_config(self) -> None:
+        # StaticCdn resolves files from both proxy_cache_dir and preinstalled_dir at request time,
+        # so proxy_cache_dir does not need to exist (e.g. local-only mode on a read-only filesystem).
+        return
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        response_started = False
+        req_content_type = get_content_type(self.get_path(scope)) if scope["type"] == "http" else None
+
+        async def guarded_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+                status = message.get("status", 500)
+                # Enforce security headers on every outgoing proxy response, including
+                # framework-generated 400/416 Range errors and 401/404/405 responses.
+                headers = MutableHeaders(raw=list(message.get("headers", [])))
+                ct = req_content_type if status in (200, 206, 304) else None
+                for name, value in get_security_headers(ct).items():
+                    headers[name] = value
+                message = {**message, "headers": headers.raw}
+            await send(message)
+
+        try:
+            try:
+                await super().__call__(scope, receive, guarded_send)
+            except FileNotFoundError:
+                # A concurrent eviction may unlink a cached file between lookup_path and open().
+                if response_started:
+                    raise
+                try:
+                    await super().__call__(scope, receive, guarded_send)
+                except FileNotFoundError:
+                    if response_started:
+                        raise
+                    raise HTTPException(status_code=404)
+        except HTTPException as exc:
+            if response_started:
+                raise
+            headers = {**(exc.headers or {}), **get_security_headers()}
+            response = PlainTextResponse(exc.detail or "", status_code=exc.status_code, headers=headers)
+            await response(scope, receive, guarded_send)
+
     def lookup_path(self, path: str) -> typing.Tuple[str, typing.Optional[os.stat_result]]:
         try:
             full_path = str(get_path(settings.assets.proxy_cache_dir, path))
+            return full_path, os.stat(full_path)
         except Exception:
             return "", None
-        return full_path, os.stat(full_path)
+
+    def file_response(self, full_path, stat_result: os.stat_result, scope: Scope, status_code: int = 200) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        content_type = get_content_type(self.get_path(scope))
+        if isinstance(response, FileResponse):
+            # Upgrade to _PinnedFileResponse so open() happens before headers are sent.
+            pinned = _PinnedFileResponse(full_path, status_code=response.status_code, stat_result=stat_result, media_type=content_type)
+            for k, v in response.headers.items():
+                if k.lower() != "content-type":
+                    pinned.headers[k] = v
+            response = pinned
+            response.headers["content-type"] = content_type
+        elif response.status_code != 304:
+            response.media_type = content_type
+            response.headers["content-type"] = content_type
+        for name, value in get_security_headers(content_type).items():
+            response.headers[name] = value
+        return response
 
     # exact npm version in the path (e.g. @10.1.1/ or @2.3.6/): npm forbids
     # republishing a version, so the content behind such a url can never change
     _exact_version = re.compile(r"@\d+\.\d+\.\d+(?:[-+][\w.]+)?/")
 
     async def get_response(self, path: str, scope):
-        response = await super().get_response(path, scope)
+        try:
+            response = await super().get_response(path, scope)
+        except FileNotFoundError:
+            # Concurrent eviction between stat and compression read: resolve once more.
+            response = await super().get_response(path, scope)
         # All urls solara itself puts through this proxy pin an exact version
         # (@widgetti/solara-vuetify-app@10.1.1/..., requirejs@2.3.6/...), so a
         # solara upgrade changes the url and busts the cache by construction.
@@ -887,6 +1062,9 @@ class StaticCdn(StaticFilesOptionalAuth):
         # they are deliberately not marked immutable.
         if response.status_code in (200, 304) and self._exact_version.search(path):
             response.headers["Cache-Control"] = immutable_cache_control()
+        content_type = get_content_type(path) if response.status_code in (200, 304) else None
+        for name, value in get_security_headers(content_type).items():
+            response.headers[name] = value
         return response
 
 
