@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import sys
 import threading
 import traceback
@@ -127,18 +128,19 @@ def pytest_collection_modifyitems(config, items):
     shard_total = int(total_str)
     if not (0 <= shard_index < shard_total):
         raise ValueError(f"SOLARA_TEST_SHARD must be 1..{shard_total}/{shard_total}, got {shard_spec!r}")
-    # Snake-order assignment balances both grouped-by-server and paired [flask, starlette]
-    # test layouts evenly across shards while keeping deterministic collection across xdist workers.
-    selected = []
-    deselected = []
-    cycle = 2 * shard_total
-    for i, item in enumerate(items):
-        pos = i % cycle
-        bucket = pos if pos < shard_total else cycle - 1 - pos
-        if bucket == shard_index:
-            selected.append(item)
-        else:
-            deselected.append(item)
+    # Group tests that differ only by the flask/starlette server parameter so paired heavy tests
+    # split across opposite shards while preserving original collection order within each shard.
+    groups: Dict[str, List[int]] = {}
+    for idx, item in enumerate(items):
+        base = re.sub(r"\[(flask|starlette)(?=[-\]])", "[SERVER", item.nodeid)
+        groups.setdefault(base, []).append(idx)
+    keep_indices: Set[int] = set()
+    for group_idx, member_indices in enumerate(groups.values()):
+        for member_pos, idx in enumerate(member_indices):
+            if (group_idx + member_pos) % shard_total == shard_index:
+                keep_indices.add(idx)
+    selected = [item for idx, item in enumerate(items) if idx in keep_indices]
+    deselected = [item for idx, item in enumerate(items) if idx not in keep_indices]
     if deselected:
         config.hook.pytest_deselected(items=deselected)
         items[:] = selected

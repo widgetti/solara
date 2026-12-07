@@ -131,10 +131,22 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/.venv
+          cache-local-path: ${{ runner.temp }}/uv-cache
+          cache-dependency-glob: ${{ env.LOCK_FILE_LOCATION }}
+          cache-suffix: code-quality-${{ matrix.python-version }}
+          prune-cache: true
+
+      - name: Cache pre-commit environments
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Prepare
         id: prepare
@@ -150,17 +162,14 @@ jobs:
         id: install_no_lock
         run: |
           mkdir -p .ci-package-locks/code-quality
-          pip install pre-commit
-          pip freeze --exclude solara --exclude solara-enterprise > ${{ env.LOCK_FILE_LOCATION }}
+          uv pip install pre-commit
+          uv pip freeze --exclude solara --exclude solara-enterprise > ${{ env.LOCK_FILE_LOCATION }}
           git diff | tee ${{ env.DIFF_FILE_LOCATION }}
           [ -s ${{ env.DIFF_FILE_LOCATION }} ] && echo "HAS_DIFF=true" >> "$GITHUB_OUTPUT" || echo "No dependencies changed"
 
       - name: Install
         if: github.event_name != 'schedule' && steps.prepare.outputs.LOCKS_EXIST == 'true'
-        run: pip install -r ${{ env.LOCK_FILE_LOCATION }}
-
-      - name: Install pre-commit
-        run: pre-commit install
+        run: uv pip install -r ${{ env.LOCK_FILE_LOCATION }}
 
       - name: Run pre-commit
         run: pre-commit run --all-files
@@ -467,7 +476,9 @@ jobs:
   pyinstaller-test:
     needs: [build]
     timeout-minutes: 15
-    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15-intel' || 'windows-latest') }}
+    # PyInstaller build/signing takes ~7m on macos-15-intel vs ~1.5m on Apple Silicon (macos-15);
+    # sending only this single job to macos-15 avoids arm64 queue contention while testing arm64 too.
+    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15' || 'windows-latest') }}
     strategy:
       fail-fast: false
       matrix:
@@ -719,122 +730,148 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu, macos, windows]
-        python: ["3.8", "3.12"]
+        include:
+          - os: ubuntu
+            pythons: "3.8 3.12"
+            cache_id: "ubuntu"
+            lock_glob: "osubuntu-*.txt"
+          - os: macos
+            pythons: "3.8 3.12"
+            cache_id: "macos"
+            lock_glob: "osmacos-*.txt"
+          - os: windows
+            pythons: "3.8"
+            cache_id: "windows-3.8"
+            lock_glob: "oswindows-python3.8-*.txt"
+          - os: windows
+            pythons: "3.12"
+            cache_id: "windows-3.12"
+            lock_glob: "oswindows-python3.12-*.txt"
 
     steps:
       - uses: actions/checkout@v6
 
-      - name: Set up uv and Python ${{ matrix.python }}
+      - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: ${{ matrix.python }}
           cache-local-path: ${{ runner.temp }}/uv-cache
-          cache-dependency-glob: ".ci-package-locks/unit/os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets*.txt"
-          cache-suffix: unit-${{ matrix.os }}-${{ matrix.python }}
+          cache-dependency-glob: ".ci-package-locks/unit/${{ matrix.lock_glob }}"
+          cache-suffix: unit-${{ matrix.cache_id }}
           prune-cache: true
 
       - uses: actions/download-artifact@v6
         with:
           name: solara-builds
 
-      - name: Install environments (ipywidgets 7.7 and 8.0)
+      - name: Install environments
         id: install
         run: |
           set -euo pipefail
           mkdir -p .ci-package-locks/unit
           any_diff=false
           any_missing=false
-          for iw in 7.7 8.0; do
-            lock=".ci-package-locks/unit/os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets${iw}.txt"
-            diff_file="diff-unit-os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets${iw}.txt"
-            venv="$RUNNER_TEMP/venv-${iw}"
-            echo "::group::Install ipywidgets $iw"
-            uv venv --python "${{ matrix.python }}" "$venv"
-            if [ "${{ github.event_name }}" = "schedule" ] || [ ! -f "$lock" ]; then
-              [ ! -f "$lock" ] && any_missing=true
-              # no jupyterlab and no pytest-ipywidgets extras: the unit tests never start
-              # voila/jupyter servers (integration does), and the jupyterlab<4 chain pins old
-              # native packages (y-py, pywinpty) that lack wheels on some windows pythons.
-              # --only-binary pywinpty: ipywidgets 7 still pulls it in via notebook, and its
-              # latest sdist neither parses nor builds on python 3.8 - resolve to a wheel instead
-              uv pip install --python "$venv" --only-binary pywinpty `echo dist/*.whl`[all] \
-                `echo packages/solara-server/dist/*.whl`[all] \
-                `echo packages/pytest-ipywidgets/dist/*.whl` \
-                `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
-                `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
-                diskcache redis "ipywidgets~=${iw}"
-              uv pip freeze --python "$venv" --exclude solara --exclude solara-ui --exclude solara-server --exclude pytest-ipywidgets --exclude solara-enterprise > "$lock"
-              git diff -- "$lock" | tee "$diff_file"
-              if [ -s "$diff_file" ]; then
-                any_diff=true
-                echo "RUN_${iw/./_}=true" >> "$GITHUB_OUTPUT"
+          extra_pkgs=""
+          if [ "${{ matrix.os }}" != "windows" ]; then
+            # Run unit tests across all runner cores on Linux/macOS; Windows stays sequential
+            # because tests/unit/conftest.py uses os._exit on Windows CI.
+            extra_pkgs="pytest-xdist"
+          fi
+          run_list=""
+          for py in ${{ matrix.pythons }}; do
+            for iw in 7.7 8.0; do
+              lock=".ci-package-locks/unit/os${{ matrix.os }}-python${py}-ipywidgets${iw}.txt"
+              diff_file="diff-unit-os${{ matrix.os }}-python${py}-ipywidgets${iw}.txt"
+              venv="$RUNNER_TEMP/venv-${py}-${iw}"
+              echo "::group::Install Python $py / ipywidgets $iw"
+              uv venv --python "$py" "$venv"
+              if [ "${{ github.event_name }}" = "schedule" ] || [ ! -f "$lock" ]; then
+                [ ! -f "$lock" ] && any_missing=true
+                # no jupyterlab and no pytest-ipywidgets extras: the unit tests never start
+                # voila/jupyter servers (integration does), and the jupyterlab<4 chain pins old
+                # native packages (y-py, pywinpty) that lack wheels on some windows pythons.
+                # --only-binary pywinpty: ipywidgets 7 still pulls it in via notebook, and its
+                # latest sdist neither parses nor builds on python 3.8 - resolve to a wheel instead
+                uv pip install --python "$venv" --only-binary pywinpty `echo dist/*.whl`[all] \
+                  `echo packages/solara-server/dist/*.whl`[all] \
+                  `echo packages/pytest-ipywidgets/dist/*.whl` \
+                  `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
+                  `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
+                  diskcache redis "ipywidgets~=${iw}"
+                uv pip freeze --python "$venv" --exclude solara --exclude solara-ui --exclude solara-server --exclude pytest-ipywidgets --exclude solara-enterprise > "$lock"
+                if [ -n "$extra_pkgs" ]; then
+                  uv pip install --python "$venv" $extra_pkgs
+                fi
+                git diff -- "$lock" | tee "$diff_file"
+                if [ -s "$diff_file" ]; then
+                  any_diff=true
+                  run_list="$run_list ${py}:${iw}"
+                else
+                  echo "No dependencies changed for Python $py / ipywidgets $iw"
+                fi
               else
-                echo "No dependencies changed for ipywidgets $iw"
-                echo "RUN_${iw/./_}=false" >> "$GITHUB_OUTPUT"
+                uv pip install --python "$venv" --only-binary pywinpty -r "$lock" \
+                  `echo dist/*.whl`[all] \
+                  `echo packages/solara-server/dist/*.whl`[all] \
+                  `echo packages/pytest-ipywidgets/dist/*.whl` \
+                  `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
+                  `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
+                  $extra_pkgs
+                run_list="$run_list ${py}:${iw}"
               fi
-            else
-              uv pip install --python "$venv" --only-binary pywinpty -r "$lock" \
-                `echo dist/*.whl`[all] \
-                `echo packages/solara-server/dist/*.whl`[all] \
-                `echo packages/pytest-ipywidgets/dist/*.whl` \
-                `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
-                `echo packages/solara-enterprise/dist/*.whl`[ssg,auth]
-              echo "RUN_${iw/./_}=true" >> "$GITHUB_OUTPUT"
-            fi
-            echo "::endgroup::"
+              echo "::endgroup::"
+            done
           done
           echo "HAS_DIFF=$any_diff" >> "$GITHUB_OUTPUT"
           echo "LOCKS_MISSING=$any_missing" >> "$GITHUB_OUTPUT"
+          echo "RUN_LIST=${run_list# }" >> "$GITHUB_OUTPUT"
 
       - name: Start Redis
         if: ( github.event_name != 'schedule' || steps.install.outputs.HAS_DIFF == 'true' ) && matrix.os != 'windows'
         uses: shogo82148/actions-setup-redis@v1.51.0
 
-      - name: Run unit tests (ipywidgets 7.7 and 8.0)
+      - name: Run unit tests
         if: github.event_name != 'schedule' || steps.install.outputs.HAS_DIFF == 'true'
         run: |
           set -euo pipefail
           # otherwise Python's inspect cannot find the source code
           mv solara _solara
-          run_suite() {
-            local iw="$1"
-            local venv="$RUNNER_TEMP/venv-${iw}"
-            local bin_dir="$venv/bin"
+          xdist_args=""
+          if [ "${{ matrix.os }}" != "windows" ]; then
+            xdist_args="-n auto"
+          fi
+          for pair in ${{ steps.install.outputs.RUN_LIST }}; do
+            py="${pair%%:*}"
+            iw="${pair##*:}"
+            venv="$RUNNER_TEMP/venv-${py}-${iw}"
+            bin_dir="$venv/bin"
             [ -d "$venv/Scripts" ] && bin_dir="$venv/Scripts"
-            echo "::group::Unit tests ipywidgets $iw"
-            "$bin_dir/pytest" tests/unit --doctest-modules --timeout=60 --session-timeout=600 -v
+            echo "::group::Unit tests Python $py / ipywidgets $iw"
+            "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v
             echo "::endgroup::"
-            echo "::group::Unit tests ipywidgets $iw (Solara 2.0)"
+            echo "::group::Unit tests Python $py / ipywidgets $iw (Solara 2.0)"
             SOLARA_ALLOW_REACTIVE_BOOLEAN=0 \
             SOLARA_DEFAULT_CONTAINER="Fragment" \
             SOLARA_STORAGE_MUTATION_DETECTION=1 \
-              "$bin_dir/pytest" tests/unit --doctest-modules --timeout=60 --session-timeout=600 -v
+              "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v
             echo "::endgroup::"
-          }
-          if [ "${{ steps.install.outputs.RUN_7_7 }}" = "true" ]; then
-            run_suite "7.7"
-          fi
-          if [ "${{ steps.install.outputs.RUN_8_0 }}" = "true" ]; then
-            run_suite "8.0"
-          fi
+          done
 
       - name: upload test artifacts
         if: github.event_name == 'schedule' || steps.install.outputs.LOCKS_MISSING == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-unit-os${{ matrix.os }}-python${{ matrix.python }}
+          name: test-results-unit-${{ matrix.cache_id }}
           path: |
-            diff-unit-os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets*.txt
-            ./**/.ci-package-locks/unit/os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets*.txt
+            diff-unit-${{ matrix.lock_glob }}
+            ./**/.ci-package-locks/unit/${{ matrix.lock_glob }}
           include-hidden-files: true
 
       - name: Upload CI package locks
         if: steps.install.outputs.HAS_DIFF == 'true' || steps.install.outputs.LOCKS_MISSING == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ci-package-locks-unit-os${{ matrix.os }}-python${{ matrix.python }}
-          path: ./**/.ci-package-locks/unit/os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets*.txt
+          name: ci-package-locks-unit-${{ matrix.cache_id }}
+          path: ./**/.ci-package-locks/unit/${{ matrix.lock_glob }}
           include-hidden-files: true
 
   update-ci-package-locks:
