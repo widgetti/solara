@@ -273,6 +273,12 @@ class MainSettings(BaseSettings):
     # `Authorization: Bearer <token>` unlocks the un-redacted per-key/per-kernel tables; when
     # empty, production serves aggregates + hashed key labels only. Never gates /readyz.
     resourcez_token: str = ""
+    # Extra comma-separated comm targets that the browser may open via comm_open, in addition to
+    # Solara's built-in targets ("jupyter.widget.control", "solara.control").
+    allowed_comm_targets: str = ""
+
+    def allowed_comm_target_list(self) -> List[str]:
+        return [target.strip() for target in self.allowed_comm_targets.split(",") if target.strip()]
 
     class Config:
         env_prefix = "solara_"

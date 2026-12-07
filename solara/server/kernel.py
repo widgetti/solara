@@ -5,9 +5,10 @@ import queue
 import re
 import struct
 import warnings
+import weakref
 from binascii import b2a_base64
 from datetime import datetime
-from typing import Set, Union
+from typing import FrozenSet, Set, Union
 
 import ipykernel
 import ipykernel.kernelbase
@@ -41,6 +42,133 @@ class _NoSuchCommFilter(logging.Filter):
 
 # the `comm` package (comm.base_comm) logs on the "Comm" logger; install the filter once at import
 logging.getLogger("Comm").addFilter(_NoSuchCommFilter())
+
+DEFAULT_ALLOWED_COMM_TARGETS: FrozenSet[str] = frozenset({"jupyter.widget.control", "solara.control"})
+_MAX_LOGGED_CHARS = 200
+
+
+def _format_log_value(value: object, max_chars: int = _MAX_LOGGED_CHARS) -> str:
+    if isinstance(value, str):
+        if len(value) > max_chars:
+            return repr(value[:max_chars] + "... (truncated)")
+        return repr(value)
+    if value is None or isinstance(value, bool):
+        return repr(value)
+    # Numbers (int can have thousands of digits) and containers are logged by type only.
+    return f"<{type(value).__name__}>"
+
+
+def get_allowed_comm_targets() -> FrozenSet[str]:
+    extra = settings.main.allowed_comm_target_list()
+    if not extra:
+        return DEFAULT_ALLOWED_COMM_TARGETS
+    return DEFAULT_ALLOWED_COMM_TARGETS | frozenset(extra)
+
+
+def _widget_control_comm_target(comm, msg):
+    # ipywidgets stores the control comm in a single class attribute (Widget._control_comm)
+    # shared by all sessions. Keep the handler bound to the comm that opened it so replies
+    # always carry that session's comm_id and go to that session's kernel.
+    # Local imports avoid a circular import with kernel_context.
+    import ipywidgets.widgets.widget as ipywidgets_widget
+
+    from . import kernel_context
+
+    metadata = msg.get("metadata") if isinstance(msg, dict) else None
+    version = metadata.get("version", "") if isinstance(metadata, dict) else ""
+    expected_major = str(getattr(ipywidgets_widget, "CONTROL_PROTOCOL_VERSION_MAJOR", "1"))
+    if not isinstance(version, str) or version.split(".")[0] != expected_major:
+        expected_version = getattr(ipywidgets_widget, "__control_protocol_version__", "1.0.0")
+        raise ValueError(f"Incompatible widget control protocol versions: received version {_format_log_value(version)}, expected version {expected_version!r}")
+
+    # Bind the lazy kernel trait while this session's context is active.
+    _ = getattr(comm, "kernel", None)
+    comm_ref = weakref.ref(comm)
+
+    def on_msg(msg):
+        active_comm = comm_ref()
+        if active_comm is None:
+            return
+        content = msg.get("content") if isinstance(msg, dict) else None
+        data = content.get("data") if isinstance(content, dict) else None
+        method = data.get("method") if isinstance(data, dict) else None
+        if method == "request_states":
+            context = kernel_context.get_current_context()
+            full_state = {}
+            for widget in list(context.widgets.values()):
+                full_state[widget.model_id] = {
+                    "model_name": widget._model_name,
+                    "model_module": widget._model_module,
+                    "model_module_version": widget._model_module_version,
+                    "state": widget.get_state(drop_defaults=False),
+                }
+            full_state, buffer_paths, buffers = ipywidgets_widget._remove_buffers(full_state)
+            active_comm.send(
+                dict(
+                    method="update_states",
+                    states=full_state,
+                    buffer_paths=buffer_paths,
+                ),
+                buffers=buffers,
+            )
+        else:
+            raise RuntimeError(f'Unknown front-end to back-end widget control msg with method "{method}"')
+
+    comm.on_msg(on_msg)
+    del comm
+
+
+def register_widget_control_comm_target(kernel: "Kernel") -> None:
+    kernel.comm_manager.register_target("jupyter.widget.control", _widget_control_comm_target)
+
+
+class SolaraCommManager(CommManager):
+    def _send_comm_close(self, comm_id: str) -> None:
+        if len(comm_id) > _MAX_LOGGED_CHARS:
+            return
+        kernel = getattr(self, "kernel", None)
+        if kernel is None or kernel.session is None or kernel.iopub_socket is None:
+            return
+        parent = kernel.get_parent("shell") if ipykernel_major >= 6 else kernel.get_parent()
+        kernel.session.send(
+            kernel.iopub_socket,
+            "comm_close",
+            {"comm_id": comm_id, "data": {}},
+            metadata={},
+            parent=parent,
+        )
+
+    def comm_open(self, stream, ident, msg):
+        content = msg.get("content") if isinstance(msg, dict) else None
+        target = content.get("target_name") if isinstance(content, dict) else None
+        comm_id = content.get("comm_id") if isinstance(content, dict) else None
+        # Client-controlled JSON: target_name and comm_id may be missing, non-string, or unhashable.
+        if not isinstance(target, str) or not isinstance(comm_id, str) or target not in get_allowed_comm_targets():
+            if logger.isEnabledFor(logging.WARNING):
+                model_module = None
+                model_name = None
+                if isinstance(content, dict):
+                    data = content.get("data")
+                    if isinstance(data, dict):
+                        state = data.get("state")
+                        if isinstance(state, dict):
+                            raw_module = state.get("_model_module")
+                            raw_name = state.get("_model_name")
+                            if isinstance(raw_module, str):
+                                model_module = raw_module
+                            if isinstance(raw_name, str):
+                                model_name = raw_name
+                logger.warning(
+                    "Dropped comm_open for target=%s comm_id=%s model_module=%s model_name=%s",
+                    _format_log_value(target),
+                    _format_log_value(comm_id),
+                    _format_log_value(model_module),
+                    _format_log_value(model_name),
+                )
+            if isinstance(comm_id, str):
+                self._send_comm_close(comm_id)
+            return
+        super().comm_open(stream, ident, msg)
 
 
 # from jupyter_client/jsonutil.py
@@ -341,14 +469,14 @@ class Kernel(ipykernel.kernelbase.Kernel):
         self.session.stream = self.iopub_socket  # type: ignore
         if ipykernel_version >= (6, 18, 0):
             # from this version on, ipykernel uses the comm package https://github.com/ipython/ipykernel/pull/973
-            self.comm_manager = CommManager(parent=self, kernel=self)
+            self.comm_manager = SolaraCommManager(parent=self, kernel=self)
             import ipywidgets.widgets.widget
 
             if hasattr(ipywidgets.widgets.widget, "Comm"):
                 ipywidgets.widgets.widget.Comm = Comm
                 ipywidgets.widgets.widget.Widget.comm.klass = Comm
         else:
-            self.comm_manager = CommManager(parent=self, kernel=self)
+            self.comm_manager = SolaraCommManager(parent=self, kernel=self)
         self.log = logging.getLogger("fake")
 
         comm_msg_types = ["comm_open", "comm_msg", "comm_close"]

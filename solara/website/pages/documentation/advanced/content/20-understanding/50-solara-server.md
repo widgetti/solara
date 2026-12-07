@@ -92,6 +92,25 @@ $ SOLARA_SERVER_IGNORE_NBEXTENSIONS="dash/main,foo/bar" solara run nogit/sol.py 
 
 Note that these error are not fatal, and the Solara app will still run.
 
+## Allowed comm targets
+
+By default, Solara server (Starlette and Flask) only accepts browser `comm_open` messages for `jupyter.widget.control` and `solara.control`.
+The server drops `comm_open` messages for any other target, including `jupyter.widget`, sends a `comm_close` reply when `comm_id` is a string, and logs a warning.
+This stops a browser client from creating arbitrary server-side widget models over the kernel WebSocket.
+This check applies only to Solara server (Starlette and Flask); an app running in Jupyter or Voila uses that system's kernel and is not covered.
+
+Widgets created in Python work as normal.
+If your app relies on a library that opens a comm or creates a widget model from JavaScript (such as `bqplot.Toolbar` or `ipywidgets.Controller`), you can allow extra targets with `SOLARA_ALLOWED_COMM_TARGETS`.
+Set it to a comma-separated list of target names:
+
+```bash
+$ SOLARA_ALLOWED_COMM_TARGETS="jupyter.widget" solara run app.py
+```
+
+Warning: adding `jupyter.widget` turns browser-side widget creation fully back on.
+You can also set `solara.server.settings.main.allowed_comm_targets` in Python.
+Only add targets that your application requires.
+
 ## Production mode
 
 By default, solara runs in development mode. This means, it will:

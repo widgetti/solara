@@ -31,7 +31,7 @@ import solara.util
 
 from . import kernel, websocket
 from .. import lifecycle
-from .kernel import Kernel, WebsocketStreamWrapper
+from .kernel import Kernel, WebsocketStreamWrapper, register_widget_control_comm_target
 from .utils import redact_id
 
 WebSocket = Any
@@ -964,6 +964,7 @@ def initialize_virtual_kernel(session_id: str, kernel_id: str, websocket: websoc
     if newly_created:
         with context:
             widgets.register_comm_target(context.kernel)
+            register_widget_control_comm_target(context.kernel)
             appmodule.register_solara_comm_target(context.kernel)
         if backend is not None:
             _restore_on_connect(context, backend, session_id)
