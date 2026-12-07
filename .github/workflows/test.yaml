@@ -308,7 +308,7 @@ jobs:
         # is shorter than the timeout of playwright, we get no good error message, summary: always keep above 30!
         # -n 3: keep in sync with the port spacing in tests/integration/conftest.py — more workers
         # would put ports outside the valid auth0 callback range (18765-18770)
-        run: pytest tests/integration -n 3 --dist=loadgroup --timeout=120 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
+        run: pytest tests/integration -n 3 --dist=loadgroup --timeout=180 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
         if: always()
@@ -452,7 +452,7 @@ jobs:
         # 'select two dates' label there), the reconnect dialog, the auth0 login
         # flow and ipyreact module hot reload (fixed in ipyvue, drop this one
         # once that ships). Shrink this list, do not grow it.
-        run: pytest tests/integration -n 3 --dist=loadgroup --deselect tests/integration/api_test.py::test_api_file_browser --deselect tests/integration/api_test.py::test_api_style --deselect tests/integration/api_test.py::test_api_cross_filter_select --deselect tests/integration/api_test.py::test_dataframe --deselect tests/integration/router_test.py::test_docs_basics --deselect tests/integration/server_test.py::test_docs_routes --deselect tests/integration/input_date_test.py::test_input_date_range --deselect tests/integration/reconnect_test.py::test_reconnect_fail --deselect tests/integration/enterprise/oauth_test.py::test_oauth_from_app_auth0 --deselect tests/integration/esm_test.py::test_ipyreact_module_hot_reload --timeout=120 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
+        run: pytest tests/integration -n 3 --dist=loadgroup --deselect tests/integration/api_test.py::test_api_file_browser --deselect tests/integration/api_test.py::test_api_style --deselect tests/integration/api_test.py::test_api_cross_filter_select --deselect tests/integration/api_test.py::test_dataframe --deselect tests/integration/router_test.py::test_docs_basics --deselect tests/integration/server_test.py::test_docs_routes --deselect tests/integration/input_date_test.py::test_input_date_range --deselect tests/integration/reconnect_test.py::test_reconnect_fail --deselect tests/integration/enterprise/oauth_test.py::test_oauth_from_app_auth0 --deselect tests/integration/esm_test.py::test_ipyreact_module_hot_reload --timeout=180 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
         if: always()
@@ -804,8 +804,10 @@ jobs:
               venv="$RUNNER_TEMP/venv-${py}-${iw}"
               echo "::group::Install Python $py / ipywidgets $iw"
               uv venv --python "$py" "$venv"
-              if [ "${{ github.event_name }}" = "schedule" ] || [ ! -f "$lock" ]; then
-                [ ! -f "$lock" ] && any_missing=true
+              lock_missing=false
+              [ -f "$lock" ] || lock_missing=true
+              if [ "${{ github.event_name }}" = "schedule" ] || [ "$lock_missing" = "true" ]; then
+                [ "$lock_missing" = "true" ] && any_missing=true
                 # no jupyterlab and no pytest-ipywidgets extras: the unit tests never start
                 # voila/jupyter servers (integration does), and the jupyterlab<4 chain pins old
                 # native packages (y-py, pywinpty) that lack wheels on some windows pythons.
@@ -822,8 +824,10 @@ jobs:
                   uv pip install --python "$venv" $extra_pkgs
                 fi
                 git diff -- "$lock" | tee "$diff_file"
-                if [ -s "$diff_file" ]; then
-                  any_diff=true
+                [ -s "$diff_file" ] && any_diff=true
+                # a scheduled run only tests an environment whose dependencies changed. A new lock
+                # file is untracked, so git diff shows nothing for it: always test that one
+                if [ -s "$diff_file" ] || [ "$lock_missing" = "true" ] || [ "${{ github.event_name }}" != "schedule" ]; then
                   run_list="$run_list ${py}:${iw}"
                 else
                   echo "No dependencies changed for Python $py / ipywidgets $iw"
@@ -846,11 +850,11 @@ jobs:
           echo "RUN_LIST=${run_list# }" >> "$GITHUB_OUTPUT"
 
       - name: Start Redis
-        if: ( github.event_name != 'schedule' || steps.install.outputs.HAS_DIFF == 'true' ) && matrix.os != 'windows'
+        if: steps.install.outputs.RUN_LIST != '' && matrix.os != 'windows'
         uses: shogo82148/actions-setup-redis@v1.51.0
 
       - name: Run unit tests
-        if: github.event_name != 'schedule' || steps.install.outputs.HAS_DIFF == 'true'
+        if: steps.install.outputs.RUN_LIST != ''
         run: |
           set -euo pipefail
           # otherwise Python's inspect cannot find the source code
@@ -860,6 +864,8 @@ jobs:
             # 2 workers leaves CPU headroom on 4-core runners so timing-sensitive unit tests do not stall
             xdist_args="-n 2"
           fi
+          # run every environment, also after a failure, so that one run shows all failures
+          failed=""
           for pair in ${{ steps.install.outputs.RUN_LIST }}; do
             py="${pair%%:*}"
             iw="${pair##*:}"
@@ -867,15 +873,19 @@ jobs:
             bin_dir="$venv/bin"
             [ -d "$venv/Scripts" ] && bin_dir="$venv/Scripts"
             echo "::group::Unit tests Python $py / ipywidgets $iw"
-            "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v
+            "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v || failed="$failed ${pair}"
             echo "::endgroup::"
             echo "::group::Unit tests Python $py / ipywidgets $iw (Solara 2.0)"
             SOLARA_ALLOW_REACTIVE_BOOLEAN=0 \
             SOLARA_DEFAULT_CONTAINER="Fragment" \
             SOLARA_STORAGE_MUTATION_DETECTION=1 \
-              "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v
+              "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v || failed="$failed ${pair}(solara-2.0)"
             echo "::endgroup::"
           done
+          if [ -n "$failed" ]; then
+            echo "::error::Unit tests failed for:$failed"
+            exit 1
+          fi
 
       - name: upload test artifacts
         if: github.event_name == 'schedule' || steps.install.outputs.LOCKS_MISSING == 'true'

@@ -130,7 +130,7 @@ else:
     objgraph.show_backrefs(refs_to_show, filename=str(output_path), max_depth=15)
 ```
 
-When the test fails, it uses `objgraph.show_backrefs()` to generate a PDF showing the chain of references keeping the object alive. This is the most valuable debugging artifact — it shows exactly *who* is holding the reference. The PDF is saved as a CI artifact for later inspection.
+When the test fails, it uses `objgraph.show_backrefs()` to generate a PDF showing the chain of references keeping the object alive. This is the most valuable debugging artifact — it shows exactly *who* is holding the reference. CI has no graphviz, so there the test writes a `.dot` file instead, and saves it as a CI artifact. Render it with `dot -Tpdf <file>.dot -o leak.pdf`.
 
 #### 9. Assert everything is collected
 

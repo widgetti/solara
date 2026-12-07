@@ -120,7 +120,9 @@ class ServerFlask(ServerBase):
             self.server = make_server("127.0.0.1", self.port, self.app, threaded=True)  # type: ignore
             try:
                 ipv6_server = make_server("::1", self.port, self.app, threaded=True)  # type: ignore
-            except OSError:
+            except (OSError, SystemExit):
+                # no IPv6 loopback, or the port is taken there: we still serve on IPv4.
+                # werkzeug turns a failed bind into SystemExit
                 ipv6_server = None
             if ipv6_server is not None:
                 assert isinstance(ipv6_server, HTTPServer)
