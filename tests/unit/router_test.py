@@ -1,3 +1,4 @@
+import warnings
 from typing import Callable, List, Optional
 
 import ipyvue as vue
@@ -44,8 +45,10 @@ def test_router():
     assert solara.routing.Router("/doesnotexist", routes).path_routes == []
 
     assert solara.routing.Router("?a=1", routes).path_routes == [routes[0]]
-    assert solara.routing.Router("?a=1", routes).search == "a=1"
+    assert solara.routing.Router("?a=1", routes).query == "a=1"
     assert solara.routing.Router("/fruit?b=1&c=3", routes).path_routes == [routes[1]]
+    assert solara.routing.Router("/fruit?b=1&c=3", routes).query == "b=1&c=3"
+    assert solara.routing.Router("/fruit", routes).query is None
 
     # non-existing routes, as leafs are fine, since they can do 'subrouting'
     assert solara.routing.Router("/fruit/kiwi/sub", routes).path_routes == [routes[1], routes[1].children[0]]
@@ -205,3 +208,17 @@ def test_routing_provider_navigator_widget_stable():
     navigator.location = "/contact"
     assert rc.find(solara.widgets.Navigator).widget is navigator
     assert seen_paths[-1] == "/contact"
+
+
+def test_router_search_deprecated():
+    router = solara.routing.Router("?a=1", routes)
+    assert router.query == "a=1"
+
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        value = router.search
+        assert value == "a=1"
+        assert len(w) == 1
+        assert issubclass(w[0].category, DeprecationWarning)
+        assert "deprecated" in str(w[0].message).lower()
+        assert "query" in str(w[0].message).lower()
