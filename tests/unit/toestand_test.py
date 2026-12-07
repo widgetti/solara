@@ -2905,3 +2905,59 @@ def test_auto_subscribe_older_success_keeps_newer_failed_run_dependencies(kernel
     assert _listener_count(z, kernel_context.id) == 1
     manager.unsubscribe_all()
     assert _listener_count(z, kernel_context.id) == 0
+
+
+def test_reactive_fast_paths_and_context_cache(no_kernel_context):
+    import weakref
+
+    from solara.server import kernel as kernel_mod
+    from solara.server import kernel_context as kc_mod
+
+    ctx1 = kc_mod.VirtualKernelContext(id="fp-1", kernel=kernel_mod.Kernel(), session_id="fp-s1")
+    ctx2 = kc_mod.VirtualKernelContext(id="fp-2", kernel=kernel_mod.Kernel(), session_id="fp-s2")
+    r = solara.reactive(10)
+
+    # Global / non-context fast path
+    assert r.value == 10
+    assert r.peek() == 10
+    r.value = 15
+    assert r.value == 15
+    assert r.peek() == 15
+
+    # Per-kernel scope isolation and without_context fallback
+    with ctx1:
+        assert r.value == 10
+        r.value = 11
+        assert r.value == 11
+        assert r.peek() == 11
+        with ctx2:
+            assert r.value == 10
+            r.value = 22
+            assert r.value == 22
+        assert r.value == 11
+        with kc_mod.without_context():
+            assert r.value == 15
+        assert r.value == 11
+
+    # Subclass overriding get() must not be bypassed by Reactive.value fast path
+    class DoubleReactive(solara.Reactive[int]):
+        def get(self, add_watch=None) -> int:
+            return super().get(add_watch=add_watch) * 2
+
+    dr = DoubleReactive(5)
+    with ctx1:
+        assert dr.value == 10
+
+    # Cached Context on RenderContext must not retain a strong ref to a closed kernel
+    rc_dummy = type("DummyRC", (), {})()
+    c_cached = solara.toestand._get_or_create_context(rc_dummy, ctx2)
+    assert solara.toestand._get_or_create_context(rc_dummy, ctx2) is c_cached
+    ctx2_ref = weakref.ref(ctx2)
+    with ctx1:
+        ctx1.close()
+    with ctx2:
+        ctx2.close()
+    del ctx2
+    del c_cached
+    gc.collect()
+    assert ctx2_ref() is None
