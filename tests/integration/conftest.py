@@ -140,7 +140,9 @@ def pytest_collection_modifyitems(config, items):
 
     # Assign each ipywidgets_runner type to a single shard so neither shard pays startup costs
     # for all four subprocess runners, and split paired flask/starlette tests across shards.
-    runner_order = ["jupyter_lab", "voila", "jupyter_notebook", "solara"]
+    # Pair jupyter_lab with voila (shard 1) and jupyter_notebook with solara (shard 2) to keep
+    # the two heavier Jupyter servers on opposite shards.
+    runner_order = ["jupyter_lab", "jupyter_notebook", "voila", "solara"]
     keep_indices: Set[int] = set()
     groups: Dict[str, List[int]] = {}
     for idx, item in enumerate(items):

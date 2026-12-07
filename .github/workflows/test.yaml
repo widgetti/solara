@@ -476,9 +476,7 @@ jobs:
   pyinstaller-test:
     needs: [build]
     timeout-minutes: 15
-    # PyInstaller build/signing takes ~7m on macos-15-intel vs ~1.5m on Apple Silicon (macos-15);
-    # sending only this single job to macos-15 avoids arm64 queue contention while testing arm64 too.
-    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15' || 'windows-latest') }}
+    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15-intel' || 'windows-latest') }}
     strategy:
       fail-fast: false
       matrix:
@@ -540,9 +538,22 @@ jobs:
             `echo packages/solara-server/dist/*.whl`[all] \
             `echo packages/solara-meta/dist/*.whl`[dev,documentation]
 
-      - name: Link or copy solara app package
+      - name: Build standalone executable
         run: |
-          python -c '
+          set -euo pipefail
+          # Build in a clean runtime-only venv constrained by the lockfile so PyInstaller bundles
+          # Solara and its runtime dependencies instead of dev/documentation tools (pytest,
+          # playwright, jupyterlab, vaex, matplotlib, etc.).
+          build_venv="$RUNNER_TEMP/pyinstaller-build-venv"
+          uv venv --python "${{ matrix.python-version }}" "$build_venv"
+          uv pip install --python "$build_venv" -c ${{ env.LOCK_FILE_LOCATION }} \
+            `echo dist/*.whl`[all] \
+            `echo packages/solara-server/dist/*.whl`[all] \
+            `echo packages/solara-meta/dist/*.whl` \
+            pyinstaller pefile==2023.2.7
+          bin_dir="$build_venv/bin"
+          [ -d "$build_venv/Scripts" ] && bin_dir="$build_venv/Scripts"
+          "$bin_dir/python" -c '
           import json, os, pathlib, shutil, sys
           version = json.loads(pathlib.Path("packages/solara-vuetify-app/package.json").read_text())["version"]
           src = pathlib.Path("packages/solara-vuetify-app/dist").resolve()
@@ -557,9 +568,7 @@ jobs:
           else:
               os.symlink(src, dst)
           '
-
-      - name: Build standalone executable
-        run: (cd pyinstaller/minimal; pyinstaller ./solara.spec --log-level DEBUG)
+          (cd pyinstaller/minimal && "$bin_dir/pyinstaller" ./solara.spec --log-level INFO)
 
       - name: Install playwright
         # only chromium is used in these tests
