@@ -31,7 +31,6 @@ def reset_origin_settings(monkeypatch):
     monkeypatch.setattr(solara.server.settings.main, "allowed_origins", [])
     monkeypatch.setattr(solara.server.settings.main, "base_url", "")
     monkeypatch.setattr(websocket_origin, "_cache_key", None)
-    monkeypatch.setattr(websocket_origin, "_base_urls_from_request", set())
 
 
 @pytest.mark.parametrize(
@@ -106,19 +105,6 @@ def test_check_origin_uses_settings(monkeypatch, caplog):
     # a configured base_url covers a proxy that rewrites the Host header
     monkeypatch.setattr(solara.server.settings.main, "base_url", "https://public.example/app/")
     assert websocket_origin.check_origin("https://public.example", "internal:8080")
-    # a base_url the server derived from a request's Host header is not trusted
-    websocket_origin.set_base_url_from_request(OTHER_ORIGIN + "/")
-    assert solara.server.settings.main.base_url == OTHER_ORIGIN + "/"
-    assert not websocket_origin.check_origin(OTHER_ORIGIN, "internal:8080")
-
-
-def test_request_derived_base_urls_stay_untrusted_when_first_requests_race(monkeypatch):
-    # threaded Flask: two first requests both see an empty base_url and both set it, in any order
-    websocket_origin.set_base_url_from_request(OWN_ORIGIN + "/")
-    websocket_origin.set_base_url_from_request(OTHER_ORIGIN + "/")
-    for winner in [OTHER_ORIGIN, OWN_ORIGIN]:
-        monkeypatch.setattr(solara.server.settings.main, "base_url", winner + "/")
-        assert not websocket_origin.check_origin(winner, "internal:8080")
 
 
 def test_allow_all_warns_once(monkeypatch, caplog):

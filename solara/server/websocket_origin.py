@@ -13,7 +13,7 @@ import logging
 import re
 import threading
 import warnings
-from typing import FrozenSet, List, Optional, Set, Tuple
+from typing import FrozenSet, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from . import settings
@@ -32,9 +32,6 @@ _BRACKETED_HOST = re.compile(r"\[[0-9A-Fa-f:.]+\](:[0-9]*)?")
 _lock = threading.Lock()
 _cache_key: Optional[Tuple[str, ...]] = None
 _cache_value: Tuple[bool, FrozenSet[str]] = (False, frozenset())
-# Every base_url that the server derived from a request's Host header, when the user did not configure one.
-# A set, filled before the assignment: concurrent first requests (threaded Flask) cannot leave a derived value unmarked.
-_base_urls_from_request: Set[str] = set()
 
 
 def _truncate_header(value: Optional[str]) -> Optional[str]:
@@ -247,22 +244,10 @@ def _allowed_origins() -> Tuple[bool, FrozenSet[str]]:
         return _cache_value
 
 
-def set_base_url_from_request(base_url: str) -> None:
-    """Set ``settings.main.base_url`` from a request, when the user did not configure it.
-
-    The origin check does not trust this value, because a client chooses the Host header
-    it is based on.
-    """
-    with _lock:
-        _base_urls_from_request.add(base_url)
-        settings.main.base_url = base_url
-
-
 def _base_url_origin() -> Optional[str]:
     base_url = settings.main.base_url
-    with _lock:
-        if not base_url or base_url in _base_urls_from_request:
-            return None
+    if not base_url:
+        return None
     return normalize_origin(base_url)
 
 
