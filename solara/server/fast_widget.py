@@ -41,6 +41,7 @@ import traitlets
 from . import kernel as _skernel
 from . import kernel_context as _kc
 from . import settings as _settings
+from . import vue_templates as _vue_templates
 
 logger = logging.getLogger("solara.server.fast_widget")
 
@@ -1092,7 +1093,10 @@ def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> Dict
                     if sc._tpl_content is None:
                         with open(sc.template_abs_path, encoding="utf-8") as f:
                             sc._tpl_content = f.read()
-                    tw = create_dict_widget(_tpl_mod.Template, {"template": sc._tpl_content}, rc=rc)
+                    tpl_kwargs = _vue_templates.template_kwargs(sc._tpl_content, source_path=sc.template_abs_path)
+                    if "source_url" in _tpl_mod.Template.class_traits():
+                        tpl_kwargs["source_url"] = os.path.basename(sc.template_abs_path)
+                    tw = create_dict_widget(_tpl_mod.Template, tpl_kwargs, rc=rc)
                     if tw is not None:
                         ctx.templates[sc.template_abs_path] = tw
             if tw is not None:

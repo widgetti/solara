@@ -1,5 +1,4 @@
 import functools
-import inspect
 import logging
 import os
 import pdb
@@ -19,7 +18,7 @@ from IPython.core.interactiveshell import InteractiveShell
 import solara
 import solara.util
 
-from . import app, kernel_context, reload, settings
+from . import app, kernel_context, reload, settings, vue_templates
 from .utils import pdb_guard
 
 logger = logging.getLogger("solara.server.patch")
@@ -279,13 +278,14 @@ class context_dict_user(context_dict):
 def _update_templates(path: Path):
     logger.info("Vue file changed: %s", path)
     template_content = path.read_text(encoding="utf-8")
+    abs_path = os.path.abspath(str(path))
     for context in list(kernel_context.contexts.values()):
-        with context:
-            for filepath, widget in context.templates.items():
+        with context.lock, context:
+            for filepath, widget in list(context.templates.items()):
                 if isinstance(filepath, str) and filepath.startswith("solara-style://"):
                     continue
                 if reload._normalize(filepath) == reload._normalize(path):
-                    widget.template = template_content
+                    vue_templates.update_template(widget, template_content, source_path=abs_path)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -299,32 +299,49 @@ def auto_watch_get_template(get_template):
 
     In production mode, reuses the per-kernel Template widget without re-reading
     the file from disk or registering a watcher, and caches file contents across
-    kernels.
+    kernels. When HTTP Vue template delivery is enabled, serves templates via
+    template_url in both production and development modes.
     """
     template_mod = sys.modules["ipyvue.Template"]
     has_source_url = "source_url" in template_mod.Template.class_traits()
 
+    def _is_cacheable_comm(comm) -> bool:
+        # Match ipyvue: a Template backed by DummyComm or a detached comm was never
+        # sent to a frontend widget manager, so don't cache it in template_registry.
+        return comm is not None and type(comm).__name__ != "DummyComm" and (not hasattr(comm, "kernel") or comm.kernel is not None)
+
     @functools.wraps(get_template)
     def wrapper(abs_path):
+        norm_path = os.path.normpath(abs_path)
+        resolved_path = os.path.abspath(norm_path)
+        extra_kwargs: Dict[str, Any] = {}
+        if has_source_url:
+            extra_kwargs["source_url"] = os.path.basename(norm_path)
+
         if settings.main.mode == "production":
-            norm_path = os.path.normpath(abs_path)
             template = template_mod.template_registry.get(norm_path)
             if template is not None and template.comm is not None:
                 return template
 
-            template_text = _read_text_cached(os.path.abspath(norm_path))
-            kwargs: Dict[str, Any] = {"template": template_text}
-            if has_source_url:
-                kwargs["source_url"] = os.path.basename(norm_path)
-            template = template_mod.Template(**kwargs)
-            comm = template.comm
-            # Match ipyvue: a Template backed by DummyComm or a detached comm was never
-            # sent to a frontend widget manager, so don't cache it in template_registry.
-            if comm is not None and type(comm).__name__ != "DummyComm" and (not hasattr(comm, "kernel") or comm.kernel is not None):
+            template_text = _read_text_cached(resolved_path)
+            template = vue_templates.create_template(template_text, source_path=resolved_path, **extra_kwargs)
+            if _is_cacheable_comm(template.comm):
                 template_mod.template_registry[norm_path] = template
             return template
 
-        template = get_template(abs_path)
+        if vue_templates.is_enabled():
+            with open(norm_path, encoding="utf-8") as f:
+                template_text = f.read()
+            template = template_mod.template_registry.get(norm_path)
+            if template is None or template.comm is None:
+                template = vue_templates.create_template(template_text, source_path=resolved_path, **extra_kwargs)
+                if _is_cacheable_comm(template.comm):
+                    template_mod.template_registry[norm_path] = template
+            else:
+                vue_templates.update_template(template, template_text, source_path=resolved_path)
+        else:
+            template = get_template(abs_path)
+
         with kernel_context.without_context():
             reload.watch_file(abs_path, on_change=_update_templates)
         return template
@@ -333,13 +350,15 @@ def auto_watch_get_template(get_template):
 
 
 def cache_register_component_from_file(register_component_from_file):
-    """Wraps ipyvue's register_component_from_file to cache file reads in production."""
+    """Wraps ipyvue's register_component_from_file to cache file reads in production
+    and serve components via component_url when HTTP Vue template delivery is enabled."""
     component_mod_vue = sys.modules["ipyvue.VueComponentRegistry"]
-    supports_source_url = "source_url" in inspect.signature(component_mod_vue.register_component_from_string).parameters
+    has_source_url = "source_url" in component_mod_vue.VueComponent.class_traits()
 
     @functools.wraps(register_component_from_file)
     def wrapper(name, file_name, relative_to_file=None):
-        if settings.main.mode != "production":
+        in_production = settings.main.mode == "production"
+        if not in_production and not vue_templates.is_enabled():
             return register_component_from_file(name, file_name, relative_to_file)
 
         # for backward compatibility with previous argument arrangement
@@ -351,12 +370,23 @@ def cache_register_component_from_file(register_component_from_file):
         if relative_to_file:
             file_name = os.path.join(os.path.dirname(relative_to_file), file_name)
         abs_path = os.path.abspath(file_name)
-        content = _read_text_cached(abs_path)
-        component_mod_vue.vue_component_files[abs_path] = name
-        if supports_source_url:
-            component_mod_vue.register_component_from_string(name, content, source_url=os.path.basename(abs_path))
+        if in_production:
+            content = _read_text_cached(abs_path)
         else:
-            component_mod_vue.register_component_from_string(name, content)
+            with open(abs_path, encoding="utf-8") as f:
+                content = f.read()
+        component_mod_vue.vue_component_files[abs_path] = name
+
+        source_url = os.path.basename(abs_path) if has_source_url else None
+        components = component_mod_vue.vue_component_registry
+        comp = components.get(name)
+        if comp is not None and comp.comm is not None:
+            vue_templates.update_component(comp, content, source_path=abs_path, source_url=source_url)
+        else:
+            extra_kwargs: Dict[str, Any] = {}
+            if source_url is not None:
+                extra_kwargs["source_url"] = source_url
+            components[name] = vue_templates.create_component(name, content, source_path=abs_path, **extra_kwargs)
 
     return wrapper
 

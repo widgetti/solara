@@ -45,7 +45,7 @@ import solara.settings
 from solara.server.threaded import ServerBase
 
 from . import app as appmod
-from . import cdn_helper, kernel_context, server, settings, websocket
+from . import cdn_helper, kernel_context, server, settings, vue_templates, websocket
 
 os.environ["SERVER_SOFTWARE"] = "solara/" + str(solara.__version__)
 
@@ -257,6 +257,8 @@ def read_root(path):
     root_path = url_for(".read_root")
     if root_path.endswith("/"):
         root_path = root_path[:-1]
+    if settings.main.root_path is None:
+        settings.main.root_path = root_path
 
     if not settings.main.base_url:
         settings.main.base_url = url_for("blueprint-solara.read_root", _external=True)
@@ -298,6 +300,31 @@ if has_solara_enterprise:
     blueprint.route("/_solara/auth/login")(login)
 
 
+@blueprint.route("/_solara/vue-template/<path:filename>", methods=["GET", "HEAD"])
+def serve_vue_template(filename):
+    if settings.oauth.private and not has_solara_enterprise:
+        abort(401)
+    if not allowed():
+        abort(401)
+    prepared = vue_templates.prepare_template_response(
+        filename,
+        request.headers.get("Accept-Encoding", ""),
+        request.headers.get("If-None-Match"),
+        strict_gzip_q=True,
+    )
+    if prepared is None:
+        return flask.Response("not found", status=404)
+    status, body, headers, pending = prepared
+    if status == 304:
+        return flask.Response(b"", status=304, headers=headers)
+    if pending is not None:
+        sha, raw, encoding = pending
+        body = vue_templates.compress_and_cache(sha, raw, encoding)
+    assert body is not None
+    # Werkzeug automatically omits the response body for HEAD while preserving Content-Length.
+    return flask.Response(body, status=200, headers=headers)
+
+
 @blueprint.route("/readyz")
 def readyz():
     json, status = server.readyz()
@@ -313,6 +340,9 @@ if has_solara_enterprise:
 
 if __name__ == "__main__":
     app.run(debug=False, port=8765)
+
+if settings.server.vue_templates_http:
+    vue_templates.warn_if_unsupported()
 
 # we can only call this at the module level, which means that the solara script cannot import this
 # module. This is a difference with the asgi standard, which provides a lifecycle hook (see starlette.py)

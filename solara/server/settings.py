@@ -239,6 +239,12 @@ class Server(BaseSettings):
     # solara_batch websocket frame (SOLARA_SERVER_WIDGET_BATCH). Only takes effect when
     # widget_backend == "fast".
     widget_batch: bool = False
+    # serve file-backed ipyvue Template, VueComponent, and solara.Style(Path)
+    # sources over HTTP at /_solara/vue-template/<sha>.vue with immutable caching
+    # instead of sending them inline over the WebSocket on every page load
+    # (SOLARA_SERVER_VUE_TEMPLATES_HTTP). Dynamic/inline strings stay on the comm.
+    # Requires ipyvue with template_url support.
+    vue_templates_http: bool = False
 
     class Config:
         env_prefix = "solara_server_"
