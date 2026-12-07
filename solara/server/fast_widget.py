@@ -1,15 +1,24 @@
-"""Opt-in lightweight dict-backed widgets for eligible ``ipyvue`` classes.
+"""Opt-in lightweight dict-backed widgets and render-pass frame batching.
 
 Enabled with ``SOLARA_SERVER_WIDGET_BACKEND=fast`` (``settings.server.widget_backend``).
 Replaces eligible pure-Python ``ipyvue`` widgets (``VueWidget``, ``VueTemplate``,
 ``Template``, ``VueComponent``) with ``__slots__`` ``DictWidget`` proxies that skip
 ``traitlets.HasTraits`` construction overhead and pre-serialize class default JSON
-tails once per widget class, while emitting standard Jupyter ``comm_open`` /
-``comm_msg`` / ``comm_close`` messages.
+tails once per widget class.
+
+When ``SOLARA_SERVER_WIDGET_BATCH=true`` (``settings.server.widget_batch``) is also
+enabled and a single websocket is attached, render passes coalesce widget creates,
+updates, closes, and interleaved stock iopub messages into one ``solara_batch``
+websocket frame with class defaults sent once per connection.
+When ``widget_batch`` is false (the default), when multiple websockets are attached
+(for example, a popout window), or outside a render pass, standard Jupyter
+``comm_open`` / ``comm_msg`` / ``comm_close`` messages are sent.
 """
 
 from __future__ import annotations
 
+import asyncio
+import collections
 import contextlib
 import inspect
 import json
@@ -45,6 +54,7 @@ _FORCE_LOAD = _fl_mod.force_load_instance
 _STOCK_WIDGET_TO_JSON = _iw._widget_to_json
 _MISSING = object()
 _JSON_ENCODE = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default).encode
+_STRICT_JSON_ENCODE = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, allow_nan=False, default=_skernel.json_default).encode
 
 _SAFE_INITS = frozenset(
     {
@@ -105,6 +115,7 @@ _ESCAPED_STR_CACHE: dict[str, str] = {}
 _SEQ_LOCK = threading.Lock()
 _WIDGET_SEQ = 0
 _MSG_SEQ = 0
+_NEXT_SCHEMA_ID = 0
 _INSTALLED = False
 
 
@@ -246,6 +257,7 @@ def is_eligible(cls: Any) -> bool:
 class FastWidgetSchema:
     __slots__ = (
         "_cls_ref",
+        "cls_id",
         "sync_names",
         "sync_set",
         "all_names",
@@ -264,9 +276,14 @@ class FastWidgetSchema:
         "template_abs_path",
         "_tpl_content",
         "has_fast_prepare",
+        "compact_schema_valid",
     )
 
     def __init__(self, cls: Any) -> None:
+        global _NEXT_SCHEMA_ID
+        with _SEQ_LOCK:
+            _NEXT_SCHEMA_ID += 1
+            self.cls_id = f"c{_NEXT_SCHEMA_ID}"
         # Weak ref avoids keeping the WeakKeyDictionary key alive in _SCHEMA_CACHE.
         self._cls_ref = weakref.ref(cls)
         self.is_vue_template = issubclass(cls, _vtw_mod.VueTemplate)
@@ -322,6 +339,7 @@ class FastWidgetSchema:
         custom_to_json: dict[str, Callable] = {}
         custom_from_json: dict[str, Callable] = {}
         trim_names: list[str] = []
+        compact_schema_valid = True
         for name, trait in sync_traits.items():
             if name == "layout":
                 val: Any = None
@@ -360,12 +378,18 @@ class FastWidgetSchema:
             matches_js_base = name in _JS_BASE_DEFAULTS and _values_equal(val, _JS_BASE_DEFAULTS[name])
             if name in _ALWAYS_KEEP_TRIM or (not matches_js_base and (val is not None or isinstance(trait, (traitlets.Union, traitlets.Any)))):
                 trim_names.append(name)
+                if compact_schema_valid:
+                    try:
+                        _STRICT_JSON_ENCODE(sval)
+                    except ValueError:
+                        compact_schema_valid = False
 
         self.defaults = defaults
         self.kv_json = kv_json
         self.custom_to_json = custom_to_json or None
         self.custom_from_json = custom_from_json or None
         self.trim_names = tuple(trim_names)
+        self.compact_schema_valid = compact_schema_valid
         self.tail_cache: dict[frozenset, str] = {frozenset(): ",".join(kv_json[k] for k in self.sync_names)}
         self.trim_tail_cache: dict[frozenset, str] = {frozenset(): ",".join(kv_json[k] for k in self.trim_names)}
 
@@ -435,12 +459,204 @@ def _encode_val(schema: FastWidgetSchema, name: str, value: Any, widget: Any) ->
     return _JSON_ENCODE(value)
 
 
-def _send_ws_message(kernel: Any, payload: str) -> None:
-    """Send a standard Jupyter iopub JSON message to all attached websockets."""
+class _BatchState:
+    __slots__ = ("cond", "depth", "ops", "pending_schemas", "sent_schemas", "active_ws_ref", "outbox", "outbox_seq", "drained_seq", "draining")
+
+    def __init__(self) -> None:
+        self.cond = threading.Condition()
+        self.depth = 0
+        self.ops: list[str] = []
+        self.pending_schemas: list[str] = []
+        self.sent_schemas: set[str] = set()
+        self.active_ws_ref: weakref.ref | None = None
+        self.outbox: collections.deque[tuple[Any, Any, Any, int]] = collections.deque()
+        self.outbox_seq = 0
+        self.drained_seq = 0
+        self.draining = False
+
+
+def _in_running_event_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
+def _get_batch_state(kernel: Any) -> _BatchState:
+    state = getattr(kernel, "_solara_batch_state", None)
+    if state is not None:
+        return state
+    with _SEQ_LOCK:
+        state = getattr(kernel, "_solara_batch_state", None)
+        if state is None:
+            state = _BatchState()
+            kernel._solara_batch_state = state
+        return state
+
+
+def _batching_enabled() -> bool:
+    return _settings.server.widget_backend == "fast" and _settings.server.widget_batch
+
+
+def _can_use_compact_batch(kernel: Any) -> bool:
+    session = getattr(kernel, "session", None)
+    return session is not None and len(session.websockets) == 1
+
+
+def _bind_single_ws_locked(kernel: Any, state: _BatchState, ws: Any) -> bool:
+    """Track the active single websocket; enqueue flush and reset schemas on reconnect."""
+    prev = state.active_ws_ref() if state.active_ws_ref is not None else None
+    if prev is ws:
+        return True
+    _enqueue_flush_locked(kernel, state)
+    state.sent_schemas.clear()
+    state.pending_schemas.clear()
+    try:
+        state.active_ws_ref = weakref.ref(ws)
+    except TypeError:
+        state.active_ws_ref = None
+        return False
+    return True
+
+
+def _build_batch_frame(kernel: Any, ops: list[str], schemas: list[str]) -> str:
+    mid = _next_msg_id("sb")
+    sp = (',"schemas":{' + ",".join(schemas) + "}") if schemas else ""
+    return (
+        f'{{"header":{{"msg_id":"{mid}","msg_type":"solara_batch",{_env_prefix(kernel)}}},'
+        f'"msg_id":"{mid}","msg_type":"solara_batch","parent_header":{{}},'
+        f'"metadata":{{}},"channel":"iopub","content":{{"ops":[{",".join(ops)}]{sp}}}}}'
+    )
+
+
+def _enqueue_outbox_locked(state: _BatchState, target_ws: Any, evict_ws: Any, payload: str | bytes) -> int:
+    state.outbox_seq += 1
+    seq = state.outbox_seq
+    state.outbox.append((target_ws, evict_ws, payload, seq))
+    return seq
+
+
+def _enqueue_flush_locked(kernel: Any, state: _BatchState) -> int:
+    """Move queued compact ops onto ``state.outbox`` targeted exclusively at ``active_ws``."""
+    if not state.ops:
+        return 0
+    ops = state.ops
+    schemas = state.pending_schemas
+    state.ops = []
+    state.pending_schemas = []
+    session = getattr(kernel, "session", None)
+    if session is None or not session.websockets:
+        return 0
+    active_ws = state.active_ws_ref() if state.active_ws_ref is not None else None
+    if active_ws is None or active_ws not in session.websockets:
+        return 0
+    if len(ops) == 1 and not schemas and ops[0].startswith('["r",'):
+        payload = ops[0][5:-1]
+    else:
+        payload = _build_batch_frame(kernel, ops, schemas)
+    # Fixed single-socket set prevents a concurrently attaching popout from receiving
+    # this socket's batch without schemas; evict from session.websockets on failure.
+    return _enqueue_outbox_locked(state, {active_ws}, active_ws, payload)
+
+
+def _drain_outbox(kernel: Any, state: _BatchState, wait_seq: int = 0) -> None:
+    """Drain ``state.outbox`` in FIFO order without holding ``state.cond`` across I/O.
+
+    If another thread is already draining, event-loop callers return immediately so
+    they never deadlock on a worker's ``portal.call``, while worker threads wait until
+    their own ``wait_seq`` has been sent (preserving backpressure and bounding the queue).
+    """
+    on_event_loop = _in_running_event_loop()
+    with state.cond:
+        while state.draining:
+            if on_event_loop or not wait_seq or state.drained_seq >= wait_seq:
+                return
+            state.cond.wait()
+        if not state.outbox or (wait_seq and state.drained_seq >= wait_seq):
+            return
+        state.draining = True
+    try:
+        while True:
+            with state.cond:
+                if not state.outbox:
+                    state.draining = False
+                    state.cond.notify_all()
+                    return
+                target_ws, evict_ws, payload, seq = state.outbox.popleft()
+            _skernel.send_websockets(target_ws, payload)
+            if evict_ws is not None and not target_ws:
+                session = getattr(kernel, "session", None)
+                if session is not None:
+                    session.websockets.discard(evict_ws)
+            with state.cond:
+                state.drained_seq = seq
+                state.cond.notify_all()
+    except BaseException:
+        with state.cond:
+            state.draining = False
+            state.cond.notify_all()
+        raise
+
+
+def _send_framed(
+    kernel: Any,
+    make_compact: Callable[[], str],
+    make_standard: Callable[[], str],
+    *,
+    schema_entry: tuple[str, str] | None = None,
+) -> None:
+    """Atomically snapshot attached sockets, queue compact op during render, or send standard."""
     session = getattr(kernel, "session", None)
     if session is None or not session.websockets:
         return
-    _skernel.send_websockets(session.websockets, payload)
+    state = getattr(kernel, "_solara_batch_state", None)
+    if state is None and not _settings.server.widget_batch:
+        _skernel.send_websockets(session.websockets, make_standard())
+        return
+    if state is None:
+        state = _get_batch_state(kernel)
+    with state.cond:
+        websockets = tuple(session.websockets)
+        if not websockets:
+            return
+        if state.depth > 0 and _batching_enabled() and len(websockets) == 1 and _bind_single_ws_locked(kernel, state, websockets[0]):
+            op = make_compact()
+            if schema_entry is not None:
+                cls_id, schema_json = schema_entry
+                if cls_id not in state.sent_schemas:
+                    state.sent_schemas.add(cls_id)
+                    state.pending_schemas.append(f'"{cls_id}":{{{schema_json}}}')
+            state.ops.append(op)
+            return
+        # Outside a render pass or with multiple websockets attached: flush prior
+        # compact batch to the original socket first so wire order is never inverted.
+        _enqueue_flush_locked(kernel, state)
+        seq = _enqueue_outbox_locked(state, session.websockets, None, make_standard())
+    _drain_outbox(kernel, state, seq)
+
+
+def _send_ws_op(kernel: Any, payload: str) -> None:
+    """Queue a raw Jupyter iopub JSON message in the active batch, or send directly."""
+    session = getattr(kernel, "session", None)
+    if session is None or not session.websockets:
+        return
+    state = getattr(kernel, "_solara_batch_state", None)
+    if state is None and not _settings.server.widget_batch:
+        _skernel.send_websockets(session.websockets, payload)
+        return
+    if state is None:
+        state = _get_batch_state(kernel)
+    with state.cond:
+        websockets = tuple(session.websockets)
+        if not websockets:
+            return
+        if state.depth > 0 and _batching_enabled() and len(websockets) == 1 and _bind_single_ws_locked(kernel, state, websockets[0]):
+            state.ops.append('["r",' + payload + "]")
+            return
+        _enqueue_flush_locked(kernel, state)
+        seq = _enqueue_outbox_locked(state, session.websockets, None, payload)
+    _drain_outbox(kernel, state, seq)
 
 
 def _invoke_event_callback(cb: Callable, widget: DictWidget, event: str, data: Any, buffers: Any) -> None:
@@ -576,7 +792,7 @@ class DictWidget:
             f'"content":{{"data":{_JSON_ENCODE(msg_data)},"comm_id":"{self._model_id}"}},'
             f'"metadata":{{}},"channel":"iopub"}}'
         )
-        _send_ws_message(k, wire)
+        _send_ws_op(k, wire)
 
     def __getattr__(self, name: str) -> Any:
         st = self._state
@@ -806,7 +1022,7 @@ def _emit_full_state(w: DictWidget) -> None:
         f'"content":{{"data":{{"method":"update","state":{_JSON_ENCODE(state)},"buffer_paths":[]}},"comm_id":"{w._model_id}"}},'
         f'"metadata":{{}},"channel":"iopub"}}'
     )
-    _send_ws_message(k, msg)
+    _send_ws_op(k, msg)
 
 
 def _emit_update(w: DictWidget, keys: Iterable[str]) -> None:
@@ -818,24 +1034,29 @@ def _emit_update(w: DictWidget, keys: Iterable[str]) -> None:
     if not parts:
         return
     body = ",".join(parts)
-    mid = _next_msg_id()
-    msg = (
-        f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_msg",{_env_prefix(k)}}},'
-        f'"msg_id":"{mid}","msg_type":"comm_msg","parent_header":{{}},'
-        f'"content":{{"data":{{"method":"update","state":{{{body}}},"buffer_paths":[]}},"comm_id":"{w._model_id}"}},'
-        f'"metadata":{{}},"channel":"iopub"}}'
-    )
-    _send_ws_message(k, msg)
+
+    def _make_standard() -> str:
+        mid = _next_msg_id()
+        return (
+            f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_msg",{_env_prefix(k)}}},'
+            f'"msg_id":"{mid}","msg_type":"comm_msg","parent_header":{{}},'
+            f'"content":{{"data":{{"method":"update","state":{{{body}}},"buffer_paths":[]}},"comm_id":"{w._model_id}"}},'
+            f'"metadata":{{}},"channel":"iopub"}}'
+        )
+
+    _send_framed(k, lambda: f'["u","{w._model_id}",{{{body}}}]', _make_standard)
 
 
 def _emit_close(k: Any, cid: str) -> None:
-    mid = _next_msg_id()
-    msg = (
-        f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_close",{_env_prefix(k)}}},'
-        f'"msg_id":"{mid}","msg_type":"comm_close","parent_header":{{}},'
-        f'"content":{{"data":{{}},"comm_id":"{cid}"}},"metadata":{{}},"channel":"iopub"}}'
-    )
-    _send_ws_message(k, msg)
+    def _make_standard() -> str:
+        mid = _next_msg_id()
+        return (
+            f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_close",{_env_prefix(k)}}},'
+            f'"msg_id":"{mid}","msg_type":"comm_close","parent_header":{{}},'
+            f'"content":{{"data":{{}},"comm_id":"{cid}"}},"metadata":{{}},"channel":"iopub"}}'
+        )
+
+    _send_framed(k, lambda: f'["c","{cid}"]', _make_standard)
 
 
 def _get_current_context_safe() -> Any | None:
@@ -886,17 +1107,28 @@ def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> Dict
             passed = frozenset(k for k in state if k in sc.sync_set)
             parts = [f'"{k}":{_encode_val(sc, k, state[k], w)}' for k in passed]
             joined_parts = ",".join(parts)
-            tail = sc.get_tail(passed, trimmed=True)
-            body = (joined_parts + "," + tail) if (joined_parts and tail) else (joined_parts or tail)
-            mid = _next_msg_id()
-            msg = (
-                f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_open",{_env_prefix(kernel)}}},'
-                f'"msg_id":"{mid}","msg_type":"comm_open","parent_header":{{}},'
-                f'"content":{{"data":{{"state":{{{body}}},"buffer_paths":[]}},'
-                f'"comm_id":"{cid}","target_name":"jupyter.widget","target_module":null}},'
-                f'"metadata":{{"version":"2.1.0"}},"channel":"iopub"}}'
-            )
-            _send_ws_message(kernel, msg)
+
+            def _make_standard() -> str:
+                tail = sc.get_tail(passed, trimmed=True)
+                body = (joined_parts + "," + tail) if (joined_parts and tail) else (joined_parts or tail)
+                mid = _next_msg_id()
+                return (
+                    f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_open",{_env_prefix(kernel)}}},'
+                    f'"msg_id":"{mid}","msg_type":"comm_open","parent_header":{{}},'
+                    f'"content":{{"data":{{"state":{{{body}}},"buffer_paths":[]}},'
+                    f'"comm_id":"{cid}","target_name":"jupyter.widget","target_module":null}},'
+                    f'"metadata":{{"version":"2.1.0"}},"channel":"iopub"}}'
+                )
+
+            if sc.compact_schema_valid:
+                _send_framed(
+                    kernel,
+                    lambda: f'["o","{cid}","{sc.cls_id}",{{{joined_parts}}}]',
+                    _make_standard,
+                    schema_entry=(sc.cls_id, sc.trim_tail_cache[frozenset()]),
+                )
+            else:
+                _send_ws_op(kernel, _make_standard())
         w._on_close = on_close
         on_close = None
     except Exception:
@@ -911,7 +1143,7 @@ def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> Dict
 
 
 class FastWidgetAdapter:
-    """``reacton.core.WidgetAdapter`` implementation backed by ``DictWidget``."""
+    """``reacton.core.WidgetAdapter`` implementation backed by ``DictWidget`` and ``solara_batch``."""
 
     def create_widget(self, el: Any, kwargs: dict[str, Any]) -> tuple[Any, set[str]] | None:
         if _settings.server.widget_backend != "fast":
@@ -975,15 +1207,34 @@ class FastWidgetAdapter:
     def close_widget(self, el: Any, widget: Any) -> None:
         widget.close()
 
-    def render_scope(self, rc: Any) -> contextlib.AbstractContextManager[None]:
-        return contextlib.nullcontext()
+    @contextlib.contextmanager
+    def render_scope(self, rc: Any):
+        if not _batching_enabled():
+            yield
+            return
+        ctx = _get_current_context_safe()
+        kernel = ctx.kernel if ctx is not None else None
+        if kernel is None or not _can_use_compact_batch(kernel):
+            yield
+            return
+        state = _get_batch_state(kernel)
+        with state.cond:
+            state.depth += 1
+        try:
+            yield
+        finally:
+            with state.cond:
+                state.depth -= 1
+                flush_seq = _enqueue_flush_locked(kernel, state) if state.depth == 0 else 0
+            if flush_seq:
+                _drain_outbox(kernel, state, flush_seq)
 
 
 _adapter = FastWidgetAdapter()
 
 
 def install() -> None:
-    """Install ``DictWidget`` serialization/validation shims and Reacton adapter."""
+    """Install ``DictWidget`` serialization/validation shims, batch hook, and Reacton adapter."""
     global _INSTALLED
     if _INSTALLED:
         return
@@ -1006,6 +1257,73 @@ def install() -> None:
 
     traitlets.Instance.validate = _fast_instance_validate  # type: ignore[method-assign]
 
+    orig_send = _skernel.SessionWebsocket.send
+
+    def _batched_send(self, stream, msg_or_type, content=None, parent=None, ident=None, buffers=None, track=False, header=None, metadata=None):
+        kernel = getattr(self, "parent", None)
+        state = getattr(kernel, "_solara_batch_state", None) if kernel is not None else None
+        if kernel is not None and state is not None and stream is not None:
+            # Fast check: when idle outside a render pass, skip serialization and locking entirely.
+            with state.cond:
+                intercept = state.depth > 0 or bool(state.ops) or bool(state.outbox) or state.draining
+            if intercept:
+                # Serialize into immutable wire data before enqueueing so caller mutations
+                # to content dicts or bytearray buffers after send() returns cannot corrupt the frame.
+                try:
+                    msg = (
+                        msg_or_type
+                        if isinstance(msg_or_type, dict)
+                        else self.msg(msg_or_type, content=content, parent=parent, header=header, metadata=metadata)
+                    )
+                    _skernel._fix_msg(msg)
+                    msg["channel"] = stream.channel
+                    if buffers:
+                        msg["buffers"] = [memoryview(k).cast("b") for k in buffers]
+                        wire: str | bytes = _skernel.serialize_binary_message(msg)
+                    else:
+                        wire = _skernel.json_dumps(msg)
+                except Exception:
+                    # Flush any pending compact ops first, then let stock send log / pdb.
+                    with state.cond:
+                        flush_seq = _enqueue_flush_locked(kernel, state)
+                    if flush_seq:
+                        _drain_outbox(kernel, state, flush_seq)
+                    return orig_send(
+                        self,
+                        stream,
+                        msg_or_type,
+                        content=content,
+                        parent=parent,
+                        ident=ident,
+                        buffers=buffers,
+                        track=track,
+                        header=header,
+                        metadata=metadata,
+                    )
+
+                with state.cond:
+                    session = getattr(kernel, "session", None)
+                    websockets = tuple(session.websockets) if session is not None else ()
+                    if (
+                        state.depth > 0
+                        and _batching_enabled()
+                        and not buffers
+                        and stream.channel == "iopub"
+                        and isinstance(wire, str)
+                        and len(websockets) == 1
+                        and _bind_single_ws_locked(kernel, state, websockets[0])
+                    ):
+                        state.ops.append('["r",' + wire + "]")
+                        return None
+                    flush_seq = _enqueue_flush_locked(kernel, state)
+                    wait_seq = _enqueue_outbox_locked(state, self.websockets, None, wire) if self.websockets else flush_seq
+                if wait_seq:
+                    _drain_outbox(kernel, state, wait_seq)
+                return None
+        return orig_send(self, stream, msg_or_type, content=content, parent=parent, ident=ident, buffers=buffers, track=track, header=header, metadata=metadata)
+
+    _skernel.SessionWebsocket.send = _batched_send  # type: ignore[method-assign]
+
     if hasattr(_rcore, "set_widget_adapter"):
         _rcore.set_widget_adapter(_adapter)
     else:
@@ -1014,6 +1332,7 @@ def install() -> None:
         orig_update = _rcore.Element._update_widget
         orig_cleanup = _rcore.Element._cleanup_callbacks
         orig_close = _rcore.Element._close_widget
+        orig_render = _rcore._RenderContext.render
 
         def _shim_create(self, kwargs):
             res = _adapter.create_widget(self, kwargs)
@@ -1039,7 +1358,12 @@ def install() -> None:
                 return
             orig_close(self, widget)
 
+        def _shim_render(self, element=None, container=None):
+            with _adapter.render_scope(self):
+                return orig_render(self, element=element, container=container)
+
         _rcore.Element._create_widget = _shim_create  # type: ignore[method-assign]
         _rcore.Element._update_widget = _shim_update  # type: ignore[method-assign]
         _rcore.Element._cleanup_callbacks = _shim_cleanup  # type: ignore[method-assign]
         _rcore.Element._close_widget = _shim_close  # type: ignore[method-assign]
+        _rcore._RenderContext.render = _shim_render  # type: ignore[method-assign]
