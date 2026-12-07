@@ -113,9 +113,37 @@ def pytest_runtest_call(item):
 
 worker = os.environ.get("PYTEST_XDIST_WORKER", "gw0")
 # each xdist worker runs its own flask and starlette server (see solara_server below), so workers
-# need to be at least 2 ports apart. Ports up to 18770 are a valid callback for auth0, which keeps
-# all ports valid with 2 workers.
-TEST_PORT = int(os.environ.get("PORT", "18765")) + int(worker[2:]) * 3
+# need 2 ports each. Ports 18765-18770 are valid callbacks for auth0, which keeps all ports valid
+# with up to 3 workers (gw0: 18765-18766, gw1: 18767-18768, gw2: 18769-18770).
+TEST_PORT = int(os.environ.get("PORT", "18765")) + int(worker[2:]) * 2
+
+
+def pytest_collection_modifyitems(config, items):
+    shard_spec = os.environ.get("SOLARA_TEST_SHARD", "").strip()
+    if not shard_spec:
+        return
+    index_str, total_str = shard_spec.split("/", 1)
+    shard_index = int(index_str) - 1
+    shard_total = int(total_str)
+    if not (0 <= shard_index < shard_total):
+        raise ValueError(f"SOLARA_TEST_SHARD must be 1..{shard_total}/{shard_total}, got {shard_spec!r}")
+    # Snake-order assignment balances both grouped-by-server and paired [flask, starlette]
+    # test layouts evenly across shards while keeping deterministic collection across xdist workers.
+    selected = []
+    deselected = []
+    cycle = 2 * shard_total
+    for i, item in enumerate(items):
+        pos = i % cycle
+        bucket = pos if pos < shard_total else cycle - 1 - pos
+        if bucket == shard_index:
+            selected.append(item)
+        else:
+            deselected.append(item)
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
+
+
 SERVER = os.environ.get("SOLARA_SERVER")
 if SERVER:
     SERVERS = [SERVER]

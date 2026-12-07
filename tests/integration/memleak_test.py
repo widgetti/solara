@@ -1,4 +1,5 @@
 import gc
+import shutil
 import threading
 import time
 import weakref
@@ -90,7 +91,8 @@ def test_memleak(
         # Otherwise we also see references to NoneType objects
         refs_to_show = [ref() for ref in [context_ref, kernel_ref, shell_ref, session_ref] if ref() is not None]
         name = solara_server.__class__.__name__
-        output_path = Path(pytestconfig.getoption("--output")) / f"mem-leak-{name}-python-{sys.version_info}.pdf"
+        ext = "pdf" if shutil.which("dot") else "dot"
+        output_path = Path(pytestconfig.getoption("--output")) / f"mem-leak-{name}-python-{sys.version_info}.{ext}"
         output_path.parent.mkdir(parents=True, exist_ok=True)
         print("output to", output_path, output_path.resolve())  # noqa
         objgraph.show_backrefs(refs_to_show, filename=str(output_path), max_depth=15)
