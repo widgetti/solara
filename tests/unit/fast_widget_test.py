@@ -713,3 +713,152 @@ def test_solara_batch_flushes_when_disabled_mid_render(monkeypatch):
             rc.close()
     finally:
         ctx.close()
+
+
+def test_solara_batch_isolates_nonfinite_floats_across_all_paths(monkeypatch):
+    class _TwoNonFiniteDefaultsTemplate(ipyvue.VueTemplate):
+        template = traitlets.Unicode("<div></div>").tag(sync=True)
+        a = traitlets.Float(float("nan")).tag(sync=True)
+        b = traitlets.Float(float("inf")).tag(sync=True)
+        payload = traitlets.Any(None).tag(sync=True)
+
+    monkeypatch.setattr(settings.server, "widget_backend", "fast")
+    monkeypatch.setattr(settings.server, "widget_batch", True)
+    fast_widget.install()
+
+    def _reject_constant(token: str):
+        raise ValueError(f"Non-standard JSON constant: {token}")
+
+    def _assert_all_batches_strict(frames: List[str]) -> List[dict]:
+        parsed = []
+        for frame in frames:
+            msg = json.loads(frame)
+            if msg["msg_type"] == "solara_batch":
+                json.loads(frame, parse_constant=_reject_constant)
+            parsed.append(msg)
+        return parsed
+
+    ws = _FakeWebSocket()
+    ctx = _make_context(ws)
+    try:
+        with ctx:
+            _, rc = solara.render_fixed(v.Html.element(tag="div"), handle_error=False)
+            ws.sent.clear()
+
+            # 1. Runtime non-finite float (direct and nested) on create_dict_widget
+            with fast_widget._adapter.render_scope(rc):
+                w_before = fast_widget.create_dict_widget(v.Html, {"tag": "div"})
+                w_nan = fast_widget.create_dict_widget(v.Html, {"tag": "span", "attributes": {"x": [float("nan")]}})
+                w_after = fast_widget.create_dict_widget(v.Html, {"tag": "p"})
+                assert w_before is not None and w_nan is not None and w_after is not None
+            msgs = _assert_all_batches_strict(ws.sent)
+            assert [m["msg_type"] for m in msgs] == ["solara_batch", "comm_open", "solara_batch"]
+            assert msgs[1]["content"]["comm_id"] == w_nan._model_id
+            ws.sent.clear()
+
+            # 2. Un-overridden non-finite class default (even when one of two defaults is overridden)
+            with fast_widget._adapter.render_scope(rc):
+                w_ok1 = fast_widget.create_dict_widget(v.Html, {"tag": "div"})
+                w_partial = fast_widget.create_dict_widget(_TwoNonFiniteDefaultsTemplate, {"a": 1.0})
+                w_ok2 = fast_widget.create_dict_widget(v.Html, {"tag": "span"})
+                assert w_ok1 is not None and w_partial is not None and w_ok2 is not None
+            msgs = _assert_all_batches_strict(ws.sent)
+            assert [m["msg_type"] for m in msgs] == ["solara_batch", "comm_open", "solara_batch"]
+            assert msgs[1]["content"]["comm_id"] == w_partial._model_id
+            ws.sent.clear()
+
+            # 3. Runtime non-finite float on _emit_update, DictWidget.send, _emit_full_state, and stock _batched_send
+            with fast_widget._adapter.render_scope(rc):
+                w_before.tag = "section"
+                w_partial.b = float("-inf")
+                w_after.tag = "article"
+                w_before.send({"metric": float("inf")})
+                w_ok1.tag = "main"
+                w_partial.handle_msg({"content": {"data": {"method": "request_state"}}})
+                w_ok2.tag = "footer"
+                ctx.kernel.session.send(
+                    ctx.kernel.iopub_socket,
+                    "comm_msg",
+                    content={"comm_id": "stock-cid", "data": {"method": "update", "state": {"val": float("nan")}}},
+                )
+                w_before.tag = "header"
+            msgs = _assert_all_batches_strict(ws.sent)
+            assert [m["msg_type"] for m in msgs] == [
+                "solara_batch",
+                "comm_msg",  # w_partial.b = -inf
+                "solara_batch",
+                "comm_msg",  # w_before.send({"metric": inf})
+                "solara_batch",
+                "comm_msg",  # w_partial request_state (_emit_full_state)
+                "solara_batch",
+                "comm_msg",  # stock _batched_send with NaN
+                "solara_batch",
+            ]
+
+            for w in (w_before, w_nan, w_after, w_ok1, w_partial, w_ok2):
+                w.close()
+            rc.close()
+    finally:
+        ctx.close()
+
+
+def test_solara_batch_stock_surrogate_and_initial_nonbatchable_fifo(monkeypatch):
+    monkeypatch.setattr(settings.server, "widget_backend", "fast")
+    monkeypatch.setattr(settings.server, "widget_batch", True)
+    fast_widget.install()
+
+    # 1. Intercepted stock message with lone surrogate stays ASCII-escaped and UTF-8 encodable.
+    ws = _FakeWebSocket()
+    ctx = _make_context(ws)
+    try:
+        with ctx:
+            _, rc = solara.render_fixed(v.Html.element(tag="div"), handle_error=False)
+            ws.sent.clear()
+            with fast_widget._adapter.render_scope(rc):
+                w = fast_widget.create_dict_widget(v.Html, {"tag": "div"})
+                assert w is not None
+                ctx.kernel.session.send(
+                    ctx.kernel.iopub_socket,
+                    "stream",
+                    content={"name": "stdout", "text": "bad\udcffname"},
+                )
+            assert len(ws.sent) == 1
+            ws.sent[0].encode("utf-8")
+            batch = json.loads(ws.sent[0])
+            assert batch["msg_type"] == "solara_batch"
+            assert batch["content"]["ops"][1][0] == "r"
+            assert batch["content"]["ops"][1][1]["content"]["text"] == "bad\udcffname"
+            w.close()
+            rc.close()
+    finally:
+        ctx.close()
+
+    # 2. Initial batchable=False send with batching enabled still serializes through the shared outbox.
+    first_entered = threading.Event()
+    release_first = threading.Event()
+
+    class _BlockingWebSocket(_FakeWebSocket):
+        def send(self, data: Any) -> None:
+            if not first_entered.is_set():
+                first_entered.set()
+                release_first.wait(timeout=5)
+            super().send(data)
+
+    bws = _BlockingWebSocket()
+    ctx2 = _make_context(bws)
+    try:
+        assert getattr(ctx2.kernel, "_solara_batch_state", None) is None
+        t1 = threading.Thread(target=fast_widget._send_ws_op, args=(ctx2.kernel, '{"first":NaN}'), kwargs={"batchable": False})
+        t1.start()
+        assert first_entered.wait(timeout=5)
+        t2 = threading.Thread(target=fast_widget._send_ws_op, args=(ctx2.kernel, '{"second":2}'))
+        t2.start()
+        # Give t2 a moment to enqueue behind t1 while t1 is blocked in send_text.
+        t2.join(timeout=0.05)
+        assert t2.is_alive()
+        release_first.set()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        assert bws.sent == ['{"first":NaN}', '{"second":2}']
+    finally:
+        ctx2.close()
