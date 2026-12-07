@@ -1,8 +1,12 @@
 # import sys
 
-import ipywidgets as widgets
+import traceback
 
-from solara.server import kernel, kernel_context
+import ipywidgets as widgets
+import pytest
+
+import solara.server.settings
+from solara.server import kernel, kernel_context, patch
 
 # import pytest
 
@@ -156,3 +160,27 @@ def test_context_aware_thread_leaves_no_stale_context_entries(no_kernel_context)
     assert [key for key in set(kernel_context.current_context) - keys_before if "Dummy" in key] == []
     with context:
         context.close()
+
+
+def test_capture_stack_formats_like_format_stack():
+    def both():
+        # both calls are on one line, so that they see the same line numbers
+        return patch._format_stack(patch._capture_stack()), "".join(traceback.format_stack())
+
+    cheap, reference = both()
+    assert cheap == reference
+    assert "test_capture_stack_formats_like_format_stack" in cheap
+
+
+def test_closed_widget_error_shows_where_it_was_closed(kernel_context, monkeypatch):
+    monkeypatch.setattr(solara.server.settings.main, "mode", "development")
+
+    def close_it(widget):
+        widget.close()
+
+    button = widgets.Button()
+    close_it(button)
+    with pytest.raises(RuntimeError, match="has been closed, the stacktrace when the widget was closed is") as exc_info:
+        button.model_id
+    assert "in close_it" in str(exc_info.value)
+    assert "widget.close()" in str(exc_info.value)
