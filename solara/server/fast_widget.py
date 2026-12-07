@@ -23,6 +23,7 @@ import contextlib
 import inspect
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -56,6 +57,7 @@ _STOCK_WIDGET_TO_JSON = _iw._widget_to_json
 _MISSING = object()
 _JSON_ENCODE = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default).encode
 _STRICT_JSON_ENCODE = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, allow_nan=False, default=_skernel.json_default).encode
+_STOCK_STRICT_JSON_ENCODE = json.JSONEncoder(allow_nan=False).encode
 
 _SAFE_INITS = frozenset(
     {
@@ -277,6 +279,7 @@ class FastWidgetSchema:
         "template_abs_path",
         "_tpl_content",
         "has_fast_prepare",
+        "nonfinite_trim_names",
         "compact_schema_valid",
     )
 
@@ -340,7 +343,7 @@ class FastWidgetSchema:
         custom_to_json: dict[str, Callable] = {}
         custom_from_json: dict[str, Callable] = {}
         trim_names: list[str] = []
-        compact_schema_valid = True
+        nonfinite_trim_names: list[str] = []
         for name, trait in sync_traits.items():
             if name == "layout":
                 val: Any = None
@@ -375,22 +378,21 @@ class FastWidgetSchema:
                         sval = None
             else:
                 sval = _fast_to_json(val, None)
-            kv_json[name] = f'"{name}":{_JSON_ENCODE(sval)}'
+            encoded_default, default_strict = _encode_json_strict(sval)
+            kv_json[name] = f'"{name}":{encoded_default}'
             matches_js_base = name in _JS_BASE_DEFAULTS and _values_equal(val, _JS_BASE_DEFAULTS[name])
             if name in _ALWAYS_KEEP_TRIM or (not matches_js_base and (val is not None or isinstance(trait, (traitlets.Union, traitlets.Any)))):
                 trim_names.append(name)
-                if compact_schema_valid:
-                    try:
-                        _STRICT_JSON_ENCODE(sval)
-                    except ValueError:
-                        compact_schema_valid = False
+                if not default_strict:
+                    nonfinite_trim_names.append(name)
 
         self.defaults = defaults
         self.kv_json = kv_json
         self.custom_to_json = custom_to_json or None
         self.custom_from_json = custom_from_json or None
         self.trim_names = tuple(trim_names)
-        self.compact_schema_valid = compact_schema_valid
+        self.nonfinite_trim_names = frozenset(nonfinite_trim_names)
+        self.compact_schema_valid = not self.nonfinite_trim_names
         self.tail_cache: dict[frozenset, str] = {frozenset(): ",".join(kv_json[k] for k in self.sync_names)}
         self.trim_tail_cache: dict[frozenset, str] = {frozenset(): ",".join(kv_json[k] for k in self.trim_names)}
 
@@ -437,27 +439,38 @@ def _serialize_prop_value(schema: FastWidgetSchema, name: str, value: Any, widge
     return _fast_to_json(value, None)
 
 
-def _encode_val(schema: FastWidgetSchema, name: str, value: Any, widget: Any) -> str:
+def _encode_json_strict(value: Any) -> tuple[str, bool]:
+    try:
+        return _STRICT_JSON_ENCODE(value), True
+    except ValueError:
+        return _JSON_ENCODE(value), False
+
+
+def _encode_val_with_strict(schema: FastWidgetSchema, name: str, value: Any, widget: Any) -> tuple[str, bool]:
     if name in schema.large_str_props and type(value) is str:
-        return _escape_str_cached(value)
+        return _escape_str_cached(value), True
     if schema.custom_to_json and name in schema.custom_to_json:
         value = schema.custom_to_json[name](value, widget)
     else:
         tv = type(value)
         if tv is DictWidget:
-            return f'"IPY_MODEL_{value._model_id}"'
+            return f'"IPY_MODEL_{value._model_id}"', True
         if tv is str:
-            return _JSON_ENCODE(value)
+            return _JSON_ENCODE(value), True
         if tv is bool:
-            return "true" if value else "false"
+            return ("true" if value else "false"), True
         if tv is int:
-            return str(value)
+            return str(value), True
         if tv is float:
-            return _JSON_ENCODE(value)
+            return _JSON_ENCODE(value), math.isfinite(value)
         if value is None:
-            return "null"
+            return "null", True
         value = _fast_to_json(value, None)
-    return _JSON_ENCODE(value)
+    return _encode_json_strict(value)
+
+
+def _encode_val(schema: FastWidgetSchema, name: str, value: Any, widget: Any) -> str:
+    return _encode_val_with_strict(schema, name, value, widget)[0]
 
 
 class _BatchState:
@@ -637,7 +650,7 @@ def _send_framed(
     _drain_outbox(kernel, state, seq)
 
 
-def _send_ws_op(kernel: Any, payload: str) -> None:
+def _send_ws_op(kernel: Any, payload: str, *, batchable: bool = True) -> None:
     """Queue a raw Jupyter iopub JSON message in the active batch, or send directly."""
     session = getattr(kernel, "session", None)
     if session is None or not session.websockets:
@@ -652,7 +665,7 @@ def _send_ws_op(kernel: Any, payload: str) -> None:
         websockets = tuple(session.websockets)
         if not websockets:
             return
-        if state.depth > 0 and _batching_enabled() and len(websockets) == 1 and _bind_single_ws_locked(kernel, state, websockets[0]):
+        if batchable and state.depth > 0 and _batching_enabled() and len(websockets) == 1 and _bind_single_ws_locked(kernel, state, websockets[0]):
             state.ops.append('["r",' + payload + "]")
             return
         _enqueue_flush_locked(kernel, state)
@@ -786,14 +799,15 @@ class DictWidget:
         if buffers:
             k.session.send(k.iopub_socket, "comm_msg", content={"comm_id": self._model_id, "data": msg_data}, buffers=buffers)
             return
+        encoded_data, data_strict = _encode_json_strict(msg_data)
         mid = _next_msg_id()
         wire = (
             f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_msg",{_env_prefix(k)}}},'
             f'"msg_id":"{mid}","msg_type":"comm_msg","parent_header":{{}},'
-            f'"content":{{"data":{_JSON_ENCODE(msg_data)},"comm_id":"{self._model_id}"}},'
+            f'"content":{{"data":{encoded_data},"comm_id":"{self._model_id}"}},'
             f'"metadata":{{}},"channel":"iopub"}}'
         )
-        _send_ws_op(k, wire)
+        _send_ws_op(k, wire, batchable=data_strict)
 
     def __getattr__(self, name: str) -> Any:
         st = self._state
@@ -1016,14 +1030,15 @@ def _emit_full_state(w: DictWidget) -> None:
     if k is None or k.session is None or not k.session.websockets:
         return
     state = w.get_state(drop_defaults=False)
+    encoded_state, state_strict = _encode_json_strict(state)
     mid = _next_msg_id()
     msg = (
         f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_msg",{_env_prefix(k)}}},'
         f'"msg_id":"{mid}","msg_type":"comm_msg","parent_header":{{}},'
-        f'"content":{{"data":{{"method":"update","state":{_JSON_ENCODE(state)},"buffer_paths":[]}},"comm_id":"{w._model_id}"}},'
+        f'"content":{{"data":{{"method":"update","state":{encoded_state},"buffer_paths":[]}},"comm_id":"{w._model_id}"}},'
         f'"metadata":{{}},"channel":"iopub"}}'
     )
-    _send_ws_op(k, msg)
+    _send_ws_op(k, msg, batchable=state_strict)
 
 
 def _emit_update(w: DictWidget, keys: Iterable[str]) -> None:
@@ -1031,7 +1046,14 @@ def _emit_update(w: DictWidget, keys: Iterable[str]) -> None:
     if k is None or k.session is None or not k.session.websockets:
         return
     sc = w._schema
-    parts = [f'"{n}":{_encode_val(sc, n, w._state.get(n, sc.defaults.get(n)), w)}' for n in keys if n in sc.sync_set]
+    is_strict_json = True
+    parts: list[str] = []
+    for n in keys:
+        if n in sc.sync_set:
+            encoded, val_strict = _encode_val_with_strict(sc, n, w._state.get(n, sc.defaults.get(n)), w)
+            if not val_strict:
+                is_strict_json = False
+            parts.append(f'"{n}":{encoded}')
     if not parts:
         return
     body = ",".join(parts)
@@ -1045,7 +1067,10 @@ def _emit_update(w: DictWidget, keys: Iterable[str]) -> None:
             f'"metadata":{{}},"channel":"iopub"}}'
         )
 
-    _send_framed(k, lambda: f'["u","{w._model_id}",{{{body}}}]', _make_standard)
+    if is_strict_json:
+        _send_framed(k, lambda: f'["u","{w._model_id}",{{{body}}}]', _make_standard)
+    else:
+        _send_ws_op(k, _make_standard(), batchable=False)
 
 
 def _emit_close(k: Any, cid: str) -> None:
@@ -1109,7 +1134,13 @@ def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> Dict
             kernel.comm_manager.comms[cid] = w
         if kernel.session is not None and kernel.session.websockets:
             passed = frozenset(k for k in state if k in sc.sync_set)
-            parts = [f'"{k}":{_encode_val(sc, k, state[k], w)}' for k in passed]
+            is_strict_json = True
+            parts: list[str] = []
+            for k in passed:
+                encoded, val_strict = _encode_val_with_strict(sc, k, state[k], w)
+                if not val_strict:
+                    is_strict_json = False
+                parts.append(f'"{k}":{encoded}')
             joined_parts = ",".join(parts)
 
             def _make_standard() -> str:
@@ -1124,7 +1155,7 @@ def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> Dict
                     f'"metadata":{{"version":"2.1.0"}},"channel":"iopub"}}'
                 )
 
-            if sc.compact_schema_valid:
+            if sc.compact_schema_valid and is_strict_json:
                 _send_framed(
                     kernel,
                     lambda: f'["o","{cid}","{sc.cls_id}",{{{joined_parts}}}]',
@@ -1132,7 +1163,8 @@ def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> Dict
                     schema_entry=(sc.cls_id, sc.trim_tail_cache[frozenset()]),
                 )
             else:
-                _send_ws_op(kernel, _make_standard())
+                tail_is_strict = sc.nonfinite_trim_names.issubset(passed)
+                _send_ws_op(kernel, _make_standard(), batchable=is_strict_json and tail_is_strict)
         w._on_close = on_close
         on_close = None
     except Exception:
@@ -1281,11 +1313,18 @@ def install() -> None:
                     )
                     _skernel._fix_msg(msg)
                     msg["channel"] = stream.channel
+                    wire_strict = True
                     if buffers:
                         msg["buffers"] = [memoryview(k).cast("b") for k in buffers]
                         wire: str | bytes = _skernel.serialize_binary_message(msg)
                     else:
-                        wire = _skernel.json_dumps(msg)
+                        try:
+                            wire = _STOCK_STRICT_JSON_ENCODE(msg)
+                        except TypeError:
+                            wire = _skernel.json_dumps(msg)
+                        except ValueError:
+                            wire_strict = False
+                            wire = _skernel.json_dumps(msg)
                 except Exception:
                     # Flush any pending compact ops first, then let stock send log / pdb.
                     with state.cond:
@@ -1312,6 +1351,7 @@ def install() -> None:
                         state.depth > 0
                         and _batching_enabled()
                         and not buffers
+                        and wire_strict
                         and stream.channel == "iopub"
                         and isinstance(wire, str)
                         and len(websockets) == 1
