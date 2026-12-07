@@ -7,7 +7,7 @@ import threading
 import traceback
 import warnings
 from pathlib import Path
-from typing import Any, Dict, MutableMapping
+from typing import Any, Dict, MutableMapping, Tuple
 
 import ipykernel.kernelbase
 import IPython.display
@@ -617,6 +617,31 @@ def patch_heavy_imports():
         patch_matplotlib()
 
 
+_StackFrames = Tuple[Tuple[str, int, str], ...]
+
+
+def _capture_stack() -> _StackFrames:
+    """Return the stack of the caller as (filename, lineno, name) tuples, outermost first.
+
+    This is the same stack as `traceback.format_stack()` gives, but it does not read or stat
+    the source files, so it is cheap enough to call on every widget close.
+    Use `_format_stack` to get the text.
+    """
+    frame = sys._getframe(1)
+    frames = []
+    while frame is not None:
+        code = frame.f_code
+        frames.append((code.co_filename, frame.f_lineno, code.co_name))
+        frame = frame.f_back  # type: ignore
+    frames.reverse()
+    return tuple(frames)
+
+
+def _format_stack(frames: _StackFrames) -> str:
+    """Format the result of `_capture_stack` like `"".join(traceback.format_stack())`."""
+    return "".join(traceback.format_list([traceback.FrameSummary(filename, lineno, name) for filename, lineno, name in frames]))
+
+
 def patch():
     global _patched
     global global_widgets_dict
@@ -704,7 +729,7 @@ def patch():
 
     original_close = ipywidgets.widget.Widget.close
     closed_ids = set()
-    closed_stack: Dict[int, str] = {}
+    closed_stack: Dict[int, _StackFrames] = {}
 
     from ipyvue.ForceLoad import force_load_instance
     import solara.comm
@@ -717,7 +742,7 @@ def patch():
             return comm.comm_id
 
         if comm is None and id(self) in closed_ids and id(self) in closed_stack:
-            raise RuntimeError(f"Widget {type(self)} has been closed, the stacktrace when the widget was closed is:\n{closed_stack[id(self)]}")
+            raise RuntimeError(f"Widget {type(self)} has been closed, the stacktrace when the widget was closed is:\n{_format_stack(closed_stack[id(self)])}")
 
         if comm is None or isinstance(comm, DummyComm) and force_load_instance.comm is not comm:
             stack = solara.comm.orphan_comm_stacks.get(comm)
@@ -737,8 +762,8 @@ def patch():
         # only in development mode, since this leaks memory
         # can be called during shutdown/gc, so we need to check if the module is still there
         if settings and settings.main.mode == "development":
-            stacktrace = "".join(traceback.format_stack())
-            closed_stack[id(self)] = stacktrace
+            # a page can close thousands of widgets, so we only format the stack when we need the text
+            closed_stack[id(self)] = _capture_stack()
             closed_ids.add(id(self))
         original_close(self)
 
