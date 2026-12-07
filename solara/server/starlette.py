@@ -67,7 +67,7 @@ import solara.settings
 from solara.server.threaded import ServerBase
 
 from . import app as appmod
-from . import compress, kernel_context, server, settings, telemetry, vue_templates, websocket
+from . import compress, kernel_context, server, settings, telemetry, vue_templates, websocket, websocket_origin
 from .cdn_helper import cdn_url_path, get_content_type, get_path, get_security_headers
 
 os.environ["SERVER_SOFTWARE"] = "solara/" + str(solara.__version__)
@@ -377,6 +377,28 @@ async def kernel_connection(ws: starlette.websockets.WebSocket):
 
 
 async def _kernel_connection(ws: starlette.websockets.WebSocket):
+    # first, before auth and accept: only the app's own pages may open the kernel websocket
+    origin = ws.headers.get("origin")
+    host = ws.headers.get("host")
+    forwarded_proto = ws.headers.get("x-forwarded-proto")
+    forwarded_host = ws.headers.get("x-forwarded-host")
+    forwarded_port = ws.headers.get("x-forwarded-port")
+    if not websocket_origin.check_origin(
+        origin,
+        host,
+        scheme=ws.scope.get("scheme"),
+        forwarded_proto=forwarded_proto,
+        forwarded_host=forwarded_host,
+        forwarded_port=forwarded_port,
+    ):
+        websocket_origin.log_refusal(logger, origin, host, forwarded_host)
+        with WebsocketDebugInfo.lock:
+            # count it as opened, so the close in kernel_connection leaves the counters balanced
+            WebsocketDebugInfo.connecting -= 1
+            WebsocketDebugInfo.open += 1
+        # closing before accept makes uvicorn answer the handshake with HTTP 403
+        await ws.close(code=websocket_origin.CLOSE_CODE_POLICY_VIOLATION)
+        return
     session_id = server.get_session_id_cookie(ws.cookies)
 
     if settings.oauth.private and not has_auth_support:
@@ -596,7 +618,7 @@ FORWARDED_ALLOW_IPS="*" # This can be a security risk, only use when you know wh
         # base_url and expected_origin below could be different
         # x-forwarded-host should only be considered if the same criteria in
         # uvicorn's ProxyHeadersMiddleware accepts x-forwarded-proto
-        settings.main.base_url = str(request.base_url)
+        websocket_origin.set_base_url_from_request(str(request.base_url))
     # if not explicltly set,
     configured_root_path = settings.main.root_path
     scope = request.scope

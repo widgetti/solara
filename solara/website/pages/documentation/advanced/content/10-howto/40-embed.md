@@ -45,6 +45,11 @@ Solara uses a cookie to implement sessions. To support setting cookies in an ifr
 solara-server that the connection is secure by forwarding the `X-Forwarded-Proto` header, see [our self hosted deployment documentation for more information](https://solara.dev/documentation/getting_started/deploying/self-hosted).
 
 
+The iframe needs no extra configuration for the websocket. The page inside the iframe comes from the Solara server, so its kernel websocket has the app's own origin. See [Allowed origins](/documentation/getting_started/deploying/self-hosted#allowed-origins).
+
+
 ## Embed into an existing page
 
 If embedding into an iframe does not suit your needs (for example, dialogs not being fullscreen), [please contact us](/contact) and we can discuss other options.
+
+When a page on another origin opens the kernel websocket of a Solara server, add the origin of that page to `SOLARA_ALLOWED_ORIGINS`, for example `SOLARA_ALLOWED_ORIGINS=https://www.example.com`. Solara refuses kernel websockets from other origins. See [Allowed origins](/documentation/getting_started/deploying/self-hosted#allowed-origins).

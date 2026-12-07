@@ -45,7 +45,7 @@ import solara.settings
 from solara.server.threaded import ServerBase
 
 from . import app as appmod
-from . import cdn_helper, kernel_context, server, settings, vue_templates, websocket
+from . import cdn_helper, kernel_context, server, settings, vue_templates, websocket, websocket_origin
 
 os.environ["SERVER_SOFTWARE"] = "solara/" + str(solara.__version__)
 
@@ -175,8 +175,30 @@ def kernels(id):
 
 @websocket_extension.route("/jupyter/api/kernels/<kernel_id>/<name>")
 def kernels_connection(ws: simple_websocket.Server, kernel_id: str, name: str):
+    # first, before auth: only the app's own pages may open the kernel websocket
+    origin = request.headers.get("Origin")
+    host = request.headers.get("Host")
+    forwarded_proto = request.headers.get("X-Forwarded-Proto")
+    forwarded_host = request.headers.get("X-Forwarded-Host")
+    forwarded_port = request.headers.get("X-Forwarded-Port")
+    if not websocket_origin.check_origin(
+        origin,
+        host,
+        scheme=request.scheme,
+        forwarded_proto=forwarded_proto,
+        forwarded_host=forwarded_host,
+        forwarded_port=forwarded_port,
+    ):
+        websocket_origin.log_refusal(logger, origin, host, forwarded_host)
+        ws.close(websocket_origin.CLOSE_CODE_POLICY_VIOLATION, "origin not allowed")
+        try:
+            # send FIN after the close frame and stop werkzeug from writing an HTTP response on the upgraded socket
+            ws.sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        return
     if not settings.main.base_url:
-        settings.main.base_url = url_for("blueprint-solara.read_root", _external=True)
+        websocket_origin.set_base_url_from_request(url_for("blueprint-solara.read_root", _external=True))
     if settings.oauth.private and not has_solara_enterprise:
         raise RuntimeError("SOLARA_OAUTH_PRIVATE requires solara-enterprise")
     if has_solara_enterprise:
@@ -333,7 +355,7 @@ def read_root(path):
         settings.main.root_path = root_path
 
     if not settings.main.base_url:
-        settings.main.base_url = url_for("blueprint-solara.read_root", _external=True)
+        websocket_origin.set_base_url_from_request(url_for("blueprint-solara.read_root", _external=True))
 
     session_id = server.get_session_id_cookie(request.cookies) or str(uuid4())
     if root_path:

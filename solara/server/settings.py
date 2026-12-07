@@ -284,6 +284,11 @@ class MainSettings(BaseSettings):
     def allowed_comm_target_list(self) -> List[str]:
         return [target.strip() for target in self.allowed_comm_targets.split(",") if target.strip()]
 
+    # Extra origins whose pages may open the kernel websocket (SOLARA_ALLOWED_ORIGINS), comma
+    # separated, e.g. https://a.example,https://b.example. The app's own origin is always allowed.
+    # "*" turns the origin check off. See solara/server/websocket_origin.py.
+    allowed_origins: List[str] = []
+
     class Config:
         env_prefix = "solara_"
         case_sensitive = False

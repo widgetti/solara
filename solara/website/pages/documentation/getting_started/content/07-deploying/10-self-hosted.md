@@ -10,6 +10,7 @@ description: Solara is compatible with many different hosting solutions, such as
  * [Voila](#voila)
  * [Panel](#panel)
  * [Nginx](#nginx)
+ * [Allowed origins](#allowed-origins)
  * [Docker](#docker)
 
 
@@ -232,7 +233,7 @@ server {
             # the local solara server (could be using Starlette/uvicorn)
             proxy_pass http://localhost:8765/;
 
-            proxy_set_header Host $host;
+            proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto $scheme;
@@ -268,6 +269,46 @@ export FORWARDED_ALLOW_IPS = "127.0.0.1"  # 127.0.0.1 is the default, replace th
 
 Make sure you replace the IP with the correct IP of the reverse proxy server (instead of `127.0.0.1`). If you are sure that only the reverse proxy can reach the solara server, you can consider
 setting `FORWARDED_ALLOW_IPS="*"`.
+
+## Allowed origins
+
+A browser page opens a websocket to the Solara server to talk to the kernel.
+The browser sends the origin of that page (for example `https://app.example.com`) in the `Origin` header.
+Solara only accepts the kernel websocket when this origin is the app's own origin.
+This makes sure that only the app's own pages can use the user's session.
+
+Solara compares the `Origin` header against the request's `Host` and `X-Forwarded-Host` headers (including `X-Forwarded-Port` when present).
+When the app is served over HTTPS (`wss`/`https`, `X-Forwarded-Proto: https`, or an `https://` `SOLARA_BASE_URL`), Solara refuses plain `http://` origins.
+An `https://` origin still passes on a plain `ws://` backend connection when TLS ends at your reverse proxy.
+When you set `SOLARA_BASE_URL`, Solara also accepts the origin of that URL.
+A client that sends no `Origin` header, such as a script that is not a browser, is accepted.
+
+Set `SOLARA_BASE_URL` or `SOLARA_ALLOWED_ORIGINS` (comma-separated list of extra origins) when:
+
+ * Your reverse proxy rewrites `Host` and does not send `X-Forwarded-Host`.
+ * For Nginx, the example above keeps the `Host` header and port (`proxy_set_header Host $http_host;`), so it needs no change.
+   If you use `proxy_set_header Host $host;` on a non-default port, send the public port that the browser uses in `X-Forwarded-Port`.
+   `$server_port` is wrong when Nginx listens on another port than the public one, such as behind a Docker port mapping or another proxy.
+   In that case, pass the browser's host with `proxy_set_header Host $http_host;`, or set `SOLARA_BASE_URL` or `SOLARA_ALLOWED_ORIGINS`.
+ * For Apache `ProxyPass`, either enable `ProxyPreserveHost On` or rely on Apache's default `X-Forwarded-Host` header (which Solara checks automatically).
+ * A page on another origin opens the app's websocket.
+
+```bash
+export SOLARA_ALLOWED_ORIGINS="https://app.example.com,https://dashboard.example.com"
+```
+
+An origin is `scheme://host[:port]`, without a path.
+
+The value `*` turns the check off, and the kernel websocket then accepts connections started by any website.
+Solara logs a warning when `*` is set.
+
+When Solara refuses a websocket, it logs a warning with the origin and the host.
+`solara run` shows these log lines only with `--log-level=warning`.
+The first refusal also prints a Python warning that names both settings, at any log level.
+The browser then shows a websocket error, and the app does not load.
+
+Embedding the app in an [iframe](/documentation/advanced/howto/embed) needs no change.
+The page inside the iframe comes from the Solara server, so its websocket has the app's own origin.
 
 ## HTTPS
 
