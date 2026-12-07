@@ -3,6 +3,7 @@
 import gc
 import json
 import weakref
+from datetime import datetime, timezone
 from typing import Any, List
 
 import ipyvue
@@ -458,3 +459,25 @@ def test_style_widget_mixed_stock_and_fast_template_reuse(monkeypatch):
             rc_stock.close()
     finally:
         ctx.close()
+
+
+def test_encode_val_matches_json_dumps():
+    schema = fast_widget.get_schema(v.Btn)
+    samples = [
+        "plain",
+        'café "quoted"\nline',
+        True,
+        False,
+        0,
+        -42,
+        10**20,
+        3.14,
+        float("nan"),
+        float("inf"),
+        None,
+        {"nested": [1, "a", True, None]},
+        datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+    ]
+    for val in samples:
+        expected = json.dumps(val, separators=(",", ":"), ensure_ascii=False, default=kernel.json_default)
+        assert fast_widget._encode_val(schema, "v_model", val, None) == expected

@@ -44,6 +44,7 @@ _vw_mod = sys.modules["ipyvue.VueWidget"]
 _FORCE_LOAD = _fl_mod.force_load_instance
 _STOCK_WIDGET_TO_JSON = _iw._widget_to_json
 _MISSING = object()
+_JSON_ENCODE = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default).encode
 
 _SAFE_INITS = frozenset(
     {
@@ -136,7 +137,7 @@ def _escape_str_cached(s: str) -> str:
     hit = _ESCAPED_STR_CACHE.get(s)
     if hit is not None:
         return hit
-    enc = json.dumps(s, ensure_ascii=False)
+    enc = _JSON_ENCODE(s)
     if len(_ESCAPED_STR_CACHE) < 1024:
         _ESCAPED_STR_CACHE[s] = enc
     return enc
@@ -355,7 +356,7 @@ class FastWidgetSchema:
                         sval = None
             else:
                 sval = _fast_to_json(val, None)
-            kv_json[name] = f'"{name}":{json.dumps(sval, separators=(",", ":"), ensure_ascii=False)}'
+            kv_json[name] = f'"{name}":{_JSON_ENCODE(sval)}'
             matches_js_base = name in _JS_BASE_DEFAULTS and _values_equal(val, _JS_BASE_DEFAULTS[name])
             if name in _ALWAYS_KEEP_TRIM or (not matches_js_base and (val is not None or isinstance(trait, (traitlets.Union, traitlets.Any)))):
                 trim_names.append(name)
@@ -421,15 +422,17 @@ def _encode_val(schema: FastWidgetSchema, name: str, value: Any, widget: Any) ->
         if tv is DictWidget:
             return f'"IPY_MODEL_{value._model_id}"'
         if tv is str:
-            return json.dumps(value, ensure_ascii=False)
+            return _JSON_ENCODE(value)
         if tv is bool:
             return "true" if value else "false"
-        if tv is int or tv is float:
-            return json.dumps(value)
+        if tv is int:
+            return str(value)
+        if tv is float:
+            return _JSON_ENCODE(value)
         if value is None:
             return "null"
         value = _fast_to_json(value, None)
-    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default)
+    return _JSON_ENCODE(value)
 
 
 def _send_ws_message(kernel: Any, payload: str) -> None:
@@ -570,7 +573,7 @@ class DictWidget:
         wire = (
             f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_msg",{_env_prefix(k)}}},'
             f'"msg_id":"{mid}","msg_type":"comm_msg","parent_header":{{}},'
-            f'"content":{{"data":{json.dumps(msg_data, separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default)},"comm_id":"{self._model_id}"}},'
+            f'"content":{{"data":{_JSON_ENCODE(msg_data)},"comm_id":"{self._model_id}"}},'
             f'"metadata":{{}},"channel":"iopub"}}'
         )
         _send_ws_message(k, wire)
@@ -800,7 +803,7 @@ def _emit_full_state(w: DictWidget) -> None:
     msg = (
         f'{{"header":{{"msg_id":"{mid}","msg_type":"comm_msg",{_env_prefix(k)}}},'
         f'"msg_id":"{mid}","msg_type":"comm_msg","parent_header":{{}},'
-        f'"content":{{"data":{{"method":"update","state":{json.dumps(state, separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default)},"buffer_paths":[]}},"comm_id":"{w._model_id}"}},'
+        f'"content":{{"data":{{"method":"update","state":{_JSON_ENCODE(state)},"buffer_paths":[]}},"comm_id":"{w._model_id}"}},'
         f'"metadata":{{}},"channel":"iopub"}}'
     )
     _send_ws_message(k, msg)
