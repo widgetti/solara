@@ -10,7 +10,7 @@ The Solara documentation website runs on the `nyx-cloud` server.
 | Branch | `stable-ssg` |
 | Working directory | `/root/solara` |
 | Python | `/root/solara/.venv/bin/python3` (Python 3.12) |
-| Port | 80 |
+| Port | 8080 |
 
 ## Systemd Service
 
@@ -25,7 +25,7 @@ After=network.target
 User=root
 WorkingDirectory=/root/solara
 EnvironmentFile=/root/solara/solara.env
-ExecStart=/root/solara/.venv/bin/solara run --host=0.0.0.0 --port=80 solara.website.pages --ssg --production
+ExecStart=/root/solara/.venv/bin/solara run --host=0.0.0.0 --port=8080 solara.website.pages --ssg --production
 Restart=always
 RestartSec=5
 
@@ -71,9 +71,20 @@ After pushing to `stable` (which triggers SSG generation to `stable-ssg`), wait 
 gh run list --workflow=webdeploy.yml --limit=1
 gh run watch <run-id>
 
-# Pull latest changes and restart
-ssh nyx-cloud "cd /root/solara && git pull && systemctl restart solara.service"
+# Update the code and restart (`stable-ssg` is force-pushed, so reset instead of pull)
+ssh nyx-cloud "cd /root/solara && git fetch origin && git reset --hard origin/stable-ssg && systemctl restart solara.service"
 ```
+
+## Python Packages on the Server
+
+The update above only changes the code. It does not install packages.
+
+- When a release adds a dependency, install it before the restart. The environment has no `pip`, so use `uv`:
+  `ssh nyx-cloud "/root/.local/bin/uv pip install --python /root/solara/.venv/bin/python <package>"`.
+  For example, Solara 1.67.0 needs `nh3` to render Markdown.
+- Keep `ipyvue` and `ipyvuetify` on the server at the versions that `webdeploy.yml` installs.
+  CI builds the static pages with those versions.
+- A systemd drop-in, `/etc/systemd/system/solara.service.d/ssg-recovery.conf`, sets `SOLARA_SSG_BUILD_PATH` to `/root/solara/solara/website/build`.
 
 ## Deployment Flow
 
