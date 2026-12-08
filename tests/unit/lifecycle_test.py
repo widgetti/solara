@@ -339,3 +339,107 @@ async def test_app_loop_reconnect_before_disconnect(short_cull_timeout):
             break
         await asyncio.sleep(0.02)
     assert context.closed_event.is_set()
+
+
+def test_kernel_close_tolerates_concurrent_contexts_clear(monkeypatch):
+    # Reproduces the TOCTOU race between VirtualKernelContext.close() (e.g. POST /_solara/api/close)
+    # and AppScript.close() calling kernel_context.contexts.clear() between `contexts.get(self.id) is self`
+    # and `del contexts[self.id]`. Previously, del raised KeyError after self.kernel was already None
+    # and before closed_event.set(), so the second close() from AppScript.close() crashed with
+    # AttributeError: 'NoneType' object has no attribute 'close'.
+    class RacingContexts(dict):
+        def __init__(self):
+            super().__init__()
+            self.cleared_on_get = False
+
+        def get(self, key, default=None):
+            value = super().get(key, default)
+            if not self.cleared_on_get and key == "kernel-id-race" and value is not None:
+                self.cleared_on_get = True
+                # Simulate AppScript.close() clearing contexts right after the identity check.
+                self.clear()
+            return value
+
+    racing = RacingContexts()
+    monkeypatch.setattr(kernel_context, "contexts", racing)
+    context = kernel_context.initialize_virtual_kernel("session-id-1", "kernel-id-race", Mock())
+    assert racing["kernel-id-race"] is context
+
+    # First close hits the simulated contexts.clear() race; must succeed and mark closed_event.
+    context.close(reason="page-close")
+    assert racing.cleared_on_get
+    assert context.closed_event.is_set()
+    assert "kernel-id-race" not in racing
+
+    # Second close (as AppScript.close() does for captured context_values) must be a clean no-op.
+    context.close()
+    assert context.closed_event.is_set()
+
+
+def test_on_kernel_start_closing_another_context_does_not_deadlock():
+    # initialize_virtual_kernel holds _init_lock while constructing VirtualKernelContext,
+    # whose __post_init__ invokes on_kernel_start callbacks. Closing another context inside
+    # on_kernel_start must not deadlock on _init_lock.
+    ctx_old = kernel_context.initialize_virtual_kernel("session-id-1", "kernel-id-deadlock-old", Mock())
+    closed_once = False
+    started: list = []
+    errors: list = []
+
+    def close_old_on_start():
+        nonlocal closed_once
+        if not closed_once:
+            closed_once = True
+            ctx_old.close()
+
+    cleanup = solara.lab.on_kernel_start(close_old_on_start)
+
+    def start_new():
+        try:
+            started.append(kernel_context.initialize_virtual_kernel("session-id-2", "kernel-id-deadlock-new", Mock()))
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=start_new, daemon=True)
+    try:
+        thread.start()
+        thread.join(timeout=2)
+        assert not thread.is_alive(), "initialize_virtual_kernel deadlocked when on_kernel_start closed another context"
+        assert not errors, f"Unexpected error: {errors}"
+        assert len(started) == 1
+        assert ctx_old.closed_event.is_set()
+    finally:
+        cleanup()
+        for ctx in started:
+            if not ctx.closed_event.is_set():
+                ctx.close()
+        if not thread.is_alive() and not ctx_old.closed_event.is_set():
+            ctx_old.close()
+
+
+def test_kernel_close_closes_kernel_even_when_on_close_callback_raises(monkeypatch):
+    # A failing on_close callback must not prevent later callbacks or self.kernel.close()
+    # from running before closed_event.set() (otherwise the kernel leaks forever because
+    # subsequent close() calls return early at closed_event.is_set()).
+    context = kernel_context.initialize_virtual_kernel("session-id-1", "kernel-id-onclose-raises", Mock())
+    ran: list = []
+    kernel_closed: list = []
+    real_kernel_close = context.kernel.close
+
+    def tracked_kernel_close():
+        kernel_closed.append(True)
+        real_kernel_close()
+
+    monkeypatch.setattr(context.kernel, "close", tracked_kernel_close)
+    context.on_close(lambda: ran.append("ok"))
+
+    def failing_cb():
+        raise RuntimeError("boom in on_close")
+
+    context.on_close(failing_cb)
+
+    context.close()
+    assert ran == ["ok"]
+    assert kernel_closed == [True]
+    assert context.kernel is None
+    assert context.closed_event.is_set()
+    assert "kernel-id-onclose-raises" not in kernel_context.contexts
