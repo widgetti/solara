@@ -197,9 +197,10 @@ def test_watcher_detects_same_mtime_size_change_and_created_event(tmp_path, monk
     assert changes == [real_target, real_target]
 
     # Atomic replace reported as FileCreatedEvent (as on macOS FSEvents / Windows)
-    # even with the same mtime must also trigger a reload.
+    # even with the same mtime must also trigger a reload. The new file has the same size,
+    # so only the inode tells the two apart.
     replacement = tmp_path / "mod.py.tmp"
-    replacement.write_text("page = 3333333333333\n")
+    replacement.write_text("page = 3333333333\n")
     os.utime(replacement, ns=(st0.st_atime_ns, st0.st_mtime_ns))
     os.replace(replacement, real_target)
     watcher.on_created(watchdog.events.FileCreatedEvent(real_target))
