@@ -120,15 +120,6 @@ TEST_PORT = int(os.environ.get("PORT", "18765")) + int(worker[2:]) * 2
 
 
 def pytest_collection_modifyitems(config, items):
-    # Keep tests that share a heavy ipywidgets_runner subprocess (jupyter_lab, voila,
-    # jupyter_notebook, solara) on the same xdist worker so each runner starts once per shard
-    # instead of once per worker (used with --dist=loadgroup).
-    for item in items:
-        callspec = getattr(item, "callspec", None)
-        if callspec and "ipywidgets_runner" in callspec.params:
-            runner = callspec.params["ipywidgets_runner"]
-            item.add_marker(pytest.mark.xdist_group(f"runner-{runner}"))
-
     shard_spec = os.environ.get("SOLARA_TEST_SHARD", "").strip()
     if not shard_spec:
         return
