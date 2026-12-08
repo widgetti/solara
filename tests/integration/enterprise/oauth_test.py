@@ -82,7 +82,14 @@ def test_oauth_private(page_session: playwright.sync_api.Page, solara_server, so
             response = page_session.goto(solara_server.base_url + "/static/public/beach.jpeg")
             assert response is not None
             assert str(response.status)[0] == "2"  # check 2xx
-            page_session.goto(get_logout_url("/documentation/components/advanced/style"))
+            # this thread has no kernel context, so get_logout_url has no request to take the
+            # base url from: give it the server's url, as SOLARA_BASE_URL would
+            settings.main.base_url = solara_server.base_url + "/"
+            try:
+                logout_url = get_logout_url("/documentation/components/advanced/style")
+            finally:
+                settings.main.base_url = ""
+            page_session.goto(logout_url)
             page_session.locator('css=input[name="username"]').fill(os.environ["AUTH0_USERNAME"])
             response = page_session.goto(solara_server.base_url + "/static/public/beach.jpeg?cache=off")
             assert response is not None
