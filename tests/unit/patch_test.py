@@ -184,3 +184,30 @@ def test_closed_widget_error_shows_where_it_was_closed(kernel_context, monkeypat
         button.model_id
     assert "in close_it" in str(exc_info.value)
     assert "widget.close()" in str(exc_info.value)
+
+
+def test_fake_ipython_ignores_magic_registration(kernel_context):
+    # libraries such as mermaid-py register a cell magic at import time
+    import IPython
+    from IPython.core.magic import register_cell_magic, register_line_cell_magic, register_line_magic
+
+    # the magic decorators look up get_ipython in the namespace of their caller
+    get_ipython = IPython.get_ipython  # noqa: F841
+    assert isinstance(IPython.get_ipython(), patch.FakeIPython)
+
+    def my_line_magic(line):
+        return line
+
+    def my_cell_magic(line, cell):
+        return cell
+
+    def my_line_cell_magic(line, cell=None):
+        return line
+
+    # the decorators return the function itself, so the library keeps working
+    assert register_line_magic(my_line_magic) is my_line_magic
+    assert register_cell_magic(my_cell_magic) is my_cell_magic
+    assert register_line_cell_magic(my_line_cell_magic) is my_line_cell_magic
+    # a named registration, @register_cell_magic("name"), also works
+    assert register_cell_magic("my_named_magic")(my_cell_magic) is my_cell_magic  # type: ignore[arg-type]
+    assert IPython.get_ipython().register_magic_function(my_line_magic, "line", "my_line_magic") is None

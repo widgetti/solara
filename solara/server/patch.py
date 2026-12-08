@@ -110,6 +110,11 @@ class FakeIPython:
         # proplot requires this
         pass
 
+    def register_magic_function(self, func, magic_kind="line", magic_name=None):
+        # IPython's @register_line_magic/@register_cell_magic decorators call this, and some
+        # libraries (e.g. mermaid-py) use them at import time. We do not support magics, so we ignore it.
+        pass
+
     def set_custom_exc(self, exc_tuple, handler):
         # make dask work
         pass
