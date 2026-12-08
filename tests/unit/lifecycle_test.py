@@ -125,8 +125,10 @@ async def test_kernel_lifecycle_reconnect_before_the_cull_task_runs(short_cull_t
 @pytest.mark.skipif(on_windows, reason="This test is flaky on Windows")
 async def test_kernel_lifecycle_double_disconnect(short_cull_timeout):
     # a reconnect should be possible within the reconnect window
-    # 0.5s gives loaded CI runners headroom so sleep(0.1) cannot outlive the first cull window
-    solara.server.settings.kernel.cull_timeout = "0.5s"
+    # 1.5s gives loaded CI runners wide headroom so sleep(0.1) cannot outlive the first cull window
+    # and the cancellation check below can compare against the full cull window cleanly
+    cull_window = 1.5
+    solara.server.settings.kernel.cull_timeout = f"{cull_window}s"
     websocket = Mock()
     context = kernel_context.initialize_virtual_kernel("session-id-1", "kernel-id-1", websocket)
     connection_1 = context.page_connect("page-id-1")
@@ -136,8 +138,8 @@ async def test_kernel_lifecycle_double_disconnect(short_cull_timeout):
     await asyncio.sleep(0.1)
     connection_2 = context.page_connect("page-id-2")
     cull_task2 = context.page_disconnect("page-id-2", connection_2)
-    t_disconnect_page_2 = time.time()
-    t0_disconnect_page_2 = time.time()
+    t_disconnect_page_2 = time.monotonic()
+    t0_disconnect_page_2 = time.monotonic()
 
     # go over the reconnect window of cull_task1 (with a 0.05 extra to make sure it is really over)
     # await asyncio.sleep(0.1 + 0.05)
@@ -145,15 +147,15 @@ async def test_kernel_lifecycle_double_disconnect(short_cull_timeout):
     with pytest.raises(asyncio.CancelledError):
         await cull_task1
     # the CancelledError above is the real proof of cancellation; the time bound only guards
-    # against having waited out a full cull window, so keep it loose for loaded CI runners
-    assert (time.time() - t_disconnect_page_2) < 0.4, "should be cancelled quickly"
+    # against having waited out the 1.5s cull window, so keep a wide margin for loaded CI runners
+    assert (time.monotonic() - t_disconnect_page_2) < 1.0, "should be cancelled before the cull window"
 
     assert not context.closed_event.is_set()
     await cull_task2
     assert context.closed_event.is_set()
-    # the context should be closed AFTER the 0.5s cull window; no tight upper bound, a loaded
+    # the context should be closed AFTER the 1.5s cull window; no tight upper bound, a loaded
     # runner can delay the wakeup well beyond the window
-    assert 2.0 >= (time.time() - t0_disconnect_page_2) >= 0.5
+    assert 5.0 >= (time.monotonic() - t0_disconnect_page_2) >= cull_window
 
 
 @pytest.mark.skipif(on_windows, reason="This test is flaky on Windows")
@@ -178,15 +180,15 @@ async def test_kernel_lifecycle_close_single(close_first, short_cull_timeout):
 @pytest.mark.parametrize("close_first", [True, False])
 async def test_kernel_lifecycle_close_while_disconnected(close_first, short_cull_timeout):
     # a reconnect should be possible within the reconnect window
-    # A longer cull timeout than the other tests: the check after the first cull's window has to
-    # come before the second cull fires, with room for a slow runner (it was 40 ms with 0.2s).
-    solara.server.settings.kernel.cull_timeout = "1s"
+    # A 2.5s cull timeout gives >1s of slack on both sleeps so a 1s event-loop stall on a loaded
+    # runner cannot cause cull_task_1 to expire early or cull_task_2 to fire before the check.
+    solara.server.settings.kernel.cull_timeout = "2.5s"
     websocket = Mock()
     context = kernel_context.initialize_virtual_kernel(f"session-id-1-{close_first}", f"kernel-id-1-{close_first}", websocket)
     connection_1 = context.page_connect("page-id-1")
     cull_task_1 = context.page_disconnect("page-id-1", connection_1)
-    await asyncio.sleep(0.5)
-    # after 0.5 we connect again, but close it directly
+    await asyncio.sleep(1.2)
+    # after 1.2s we connect again (1.3s before cull_task_1 expires), but close it directly
     connection_2 = context.page_connect("page-id-2")
     if close_first:
         cull_task_2 = context.page_close("page-id-2")
@@ -198,9 +200,9 @@ async def test_kernel_lifecycle_close_while_disconnected(close_first, short_cull
         cull_task_2 = context.page_close("page-id-2")
     assert cull_task_2 is not None
     assert not context.closed_event.is_set()
-    # past the first cull's window (1.0) and well before the second cull (about 1.5): sleeps
-    # never end early, so only a late check can fail, which leaves 350 ms or more for that
-    await asyncio.sleep(0.6)
+    # past the first cull's window (1.2 + 0.05 + 1.35 = 2.60s > 2.5s) and >1.1s before the second
+    # cull fires (~3.70-3.75s), surviving a 1s event-loop stall on either sleep
+    await asyncio.sleep(1.35)
     # but even though we closed, the first page is still in the disconnected state
     with pytest.raises(asyncio.CancelledError):
         await cull_task_1

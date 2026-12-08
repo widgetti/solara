@@ -1,5 +1,8 @@
 import os
 import sys
+import threading
+import time
+from typing import List
 
 import pytest
 
@@ -10,6 +13,8 @@ from solara.server.kernel_context import VirtualKernelContext
 
 
 _exitstatus = 0
+_RELOADER_CLOSE_TIMEOUT = 4.0
+_RELOADER_OBSERVER_BUDGET = 3.0
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -20,10 +25,39 @@ def pytest_sessionfinish(session, exitstatus):
 def pytest_unconfigure(config):
     # Stop and join watchdog observer threads (FSEvents on macOS) before interpreter shutdown
     # so a running C-extension callback thread cannot segfault during Py_FinalizeEx.
-    reload.reloader.close()
-    for observer in getattr(reload.reloader.watcher, "observers", ()):
-        if observer.is_alive():
-            observer.join(timeout=2)
+    # Run the whole clean-up in a daemon thread with a bounded join because watchdog's
+    # unschedule_all() joins emitters without a timeout and could otherwise block exit.
+    # All per-observer joins share a 3s deadline so they fit inside the 4s outer join.
+    errors: List[BaseException] = []
+
+    def _stop_reloader():
+        try:
+            deadline = time.monotonic() + _RELOADER_OBSERVER_BUDGET
+            reload.reloader.close()
+            for observer in getattr(reload.reloader.watcher, "observers", ()):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if observer.is_alive():
+                    observer.join(timeout=remaining)
+        except BaseException as exc:
+            errors.append(exc)
+
+    closer = threading.Thread(target=_stop_reloader, name="solara-reloader-close", daemon=True)
+    closer.start()
+    closer.join(timeout=_RELOADER_CLOSE_TIMEOUT)
+
+    if closer.is_alive() or any(o.is_alive() for o in getattr(reload.reloader.watcher, "observers", ())):
+        sys.stderr.write(
+            f"WARNING: reloader clean-up did not stop watchdog observer thread(s) within {_RELOADER_CLOSE_TIMEOUT:g}s; "
+            f"forcing exit with status {_exitstatus} so the interpreter does not finalize with live watchdog threads.\n"
+        )
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(_exitstatus)
+
+    if errors:
+        raise errors[0]
 
     # On Windows CI, lingering non-daemon threads (from websockets/ipykernel)
     # keep the Python process alive for hours after pytest has reported all

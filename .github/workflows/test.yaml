@@ -1039,16 +1039,23 @@ jobs:
               fail_files+=("$fail_file")
             fi
           done
+          any_failed=false
           for i in "${!pids[@]}"; do
             rc=0
             wait "${pids[$i]}" || rc=$?
-            if [ -f "${fail_files[$i]}" ]; then
-              failed="$failed$(cat "${fail_files[$i]}")"
+            msg=""
+            if [ -s "${fail_files[$i]}" ]; then
+              msg="$(cat "${fail_files[$i]}")"
+            fi
+            if [ -n "$msg" ]; then
+              failed="$failed$msg"
+              any_failed=true
             elif [ "$rc" -ne 0 ]; then
               failed="$failed ${labels[$i]}(exit-$rc)"
+              any_failed=true
             fi
           done
-          if [ -n "$failed" ]; then
+          if [ "$any_failed" = "true" ]; then
             echo "::error::Unit tests failed for:$failed"
             exit 1
           fi

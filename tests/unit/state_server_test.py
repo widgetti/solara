@@ -257,14 +257,23 @@ def test_breaker_open_skips_takeover(backend, monkeypatch):
         breaker.record_failure()
     assert breaker.state == "open"
 
+    # Give takeover a 5s deadline and a matching 5s sleep so we compare against the deadline
+    # that must not be paid rather than a tight sub-second wall-clock bound on loaded runners.
+    takeover_deadline = 5.0
+    monkeypatch.setattr(solara.server.settings.state, "connect_timeout", takeover_deadline)
     called = []
-    monkeypatch.setattr(backend, "takeover", lambda *a, **k: called.append(1))
+
+    def slow_takeover(*a, **k):
+        called.append(1)
+        time.sleep(takeover_deadline)
+
+    monkeypatch.setattr(backend, "takeover", slow_takeover)
 
     t0 = time.monotonic()
     context = kc.initialize_virtual_kernel("sess-b", "kern-breakeropen", Mock())
     elapsed = time.monotonic() - t0
 
-    assert elapsed < 0.2  # instant: no takeover deadline paid during the brownout
+    assert elapsed < takeover_deadline / 2  # no takeover deadline paid during the brownout
     assert called == []  # the takeover read was skipped entirely
     assert context.state_persistence is None
 
