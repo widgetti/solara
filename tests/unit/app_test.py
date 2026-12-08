@@ -1,9 +1,12 @@
 import logging
+import os
 import sys
 from pathlib import Path
+from typing import List
 
 import ipyvuetify as v
 import ipywidgets
+import pytest
 import reacton.core
 
 # import pytest
@@ -136,9 +139,14 @@ def test_watch_module_reload(tmpdir, kernel_context, extra_include_path, no_kern
             assert rc.find(v.Btn, children=["first"])
             # assert result.component.widget == v.Btn
 
-            # change depending module
-            with open(py_mod_file, "w") as f:
+            # Atomically replace the module file so watchdog cannot observe a transiently
+            # 0-byte file between open(..., "w") truncation and write/close, and clear any
+            # stale reload_event_next before triggering the reload.
+            tmp_mod_file = tmpdir / "somemod.py.tmp"
+            with open(tmp_mod_file, "w") as f:
                 f.write("import ipyvuetify as v; page = v.Card.element(children=['second'])\n")
+            reload.reloader.reload_event_next.clear()
+            os.replace(tmp_mod_file, py_mod_file)
             # wait for the event to trigger, with a timeout so a missed event gives a clear
             # failure instead of a pytest-timeout hang
             assert reload.reloader.reload_event_next.wait(timeout=30), "timed out waiting for reload event after modifying somemod.py"
@@ -156,6 +164,46 @@ def test_watch_module_reload(tmpdir, kernel_context, extra_include_path, no_kern
             if "somemod" in sys.modules:
                 del sys.modules["somemod"]
             reload.reloader.watched_modules.remove("somemod")
+
+
+def test_watcher_detects_same_mtime_size_change_and_created_event(tmp_path, monkeypatch):
+    if reload.NO_WATCHDOG:
+        pytest.skip("watchdog not installed")
+    import watchdog.events
+
+    target = tmp_path / "mod.py"
+    target.write_text("page = 1\n")
+    changes: List[str] = []
+    # Do not start a background OS observer so only the explicit events below drive the watcher.
+    monkeypatch.setattr(reload.WatcherWatchdog, "watch_directory", lambda self, directory: None)
+    watcher = reload.WatcherWatchdog([str(target)], changes.append)
+    real_target = os.path.abspath(os.path.realpath(str(target)))
+    st0 = os.stat(real_target)
+
+    # Duplicate event with identical stat must not trigger a reload.
+    watcher._handle_possible_change(real_target)
+    assert changes == []
+
+    # Non-atomic truncate-then-write within the same mtime tick (e.g. O_TRUNC to 0 bytes,
+    # then write completing in the same filesystem tick): both size transitions must fire.
+    target.write_text("")
+    os.utime(real_target, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+    watcher._handle_possible_change(real_target)
+    assert changes == [real_target]
+
+    target.write_text("page = 2222222222\n")
+    os.utime(real_target, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+    watcher._handle_possible_change(real_target)
+    assert changes == [real_target, real_target]
+
+    # Atomic replace reported as FileCreatedEvent (as on macOS FSEvents / Windows)
+    # even with the same mtime must also trigger a reload.
+    replacement = tmp_path / "mod.py.tmp"
+    replacement.write_text("page = 3333333333333\n")
+    os.utime(replacement, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+    os.replace(replacement, real_target)
+    watcher.on_created(watchdog.events.FileCreatedEvent(real_target))
+    assert changes == [real_target, real_target, real_target]
 
 
 # def test_script_reload_component(tmpdir, kernel_context, extra_include_path, no_kernel_context):

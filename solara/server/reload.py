@@ -7,7 +7,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Type, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Type, Union
 
 import solara.server.settings as settings
 
@@ -49,13 +49,17 @@ if NO_WATCHDOG:
 
 else:
 
+    def _file_stat_key(path: str) -> Tuple[int, int, int]:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
     class WatcherWatchdog(FileSystemEventHandler):
         def __init__(self, files, on_change: Callable[[str], None]):
             self.on_change = on_change
             self.observers: List[Any] = []
             self.directories: Set[str] = set()
             self.files: List[str] = []
-            self.mtimes: Dict[str, float] = dict()
+            self.file_stats: Dict[str, Tuple[int, int, int]] = dict()
             for file in files:
                 self.add_file(file)
 
@@ -71,16 +75,16 @@ else:
             file = os.path.abspath(os.path.realpath(file))
             if file not in self.files:
                 logger.debug("Watching file %s", file)
-                # record the mtime (in _watch_file) *before* publishing into self.files: the
+                # record the stat signature (in _watch_file) *before* publishing into self.files: the
                 # watchdog dispatcher thread checks `in self.files` and then reads
-                # self.mtimes[path] — the old order could raise a KeyError there, which killed
+                # self.file_stats[path] — the old order could raise a KeyError there, which killed
                 # the dispatcher thread and silently stopped hot-reload (flaked on macOS CI,
                 # where FSEvents delivers events from around stream start)
                 self._watch_file(file)
                 self.files.append(file)
 
         def _watch_file(self, file):
-            self.mtimes[file] = os.path.getmtime(file)
+            self.file_stats[file] = _file_stat_key(file)
             directory = os.path.realpath(os.path.dirname(file))
             self.watch_directory(directory)
 
@@ -109,6 +113,11 @@ else:
                 if event.dest_path in self.files:
                     self._handle_possible_change(event.dest_path)
 
+        def on_created(self, event):
+            # Atomic saves (os.replace / rename) can report a created event for the destination
+            # path on macOS FSEvents and Windows.
+            self.on_modified(event)
+
         def on_modified(self, event):
             logger.debug("Modified event: %s", event)
             if not event.is_directory:
@@ -125,13 +134,16 @@ else:
             # we are on the watchdog dispatcher thread: an escaping exception kills that thread
             # and hot-reload silently stops working, so never raise here
             try:
-                mtime_new = os.path.getmtime(path)
+                stat_new = _file_stat_key(path)
             except OSError:
                 logger.debug("Could not stat %s (deleted/replaced?)", path)
                 return
-            mtime_old = self.mtimes.get(path)
-            changed = mtime_old is not None and mtime_new > mtime_old
-            self.mtimes[path] = mtime_new
+            stat_old = self.file_stats.get(path)
+            # Compare (mtime_ns, size, ino) rather than float mtime alone: non-atomic saves
+            # (O_TRUNC then write) or atomic replaces within the same mtime tick change size or
+            # inode and must not be dropped, while duplicate events for the same state stay no-ops.
+            changed = stat_old is not None and stat_new != stat_old
+            self.file_stats[path] = stat_new
             if changed:
                 logger.debug("File modified: %s", path)
                 try:
@@ -141,7 +153,7 @@ else:
                     # and continue running (otherwise reload stops working)
                     logger.exception("Error while executing on change handler")
             else:
-                logger.debug("File reported modified, but mtime did not change: %s", path)
+                logger.debug("File reported modified, but stat did not change: %s", path)
 
     WatcherType = WatcherWatchdog  # type: ignore
 
