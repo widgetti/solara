@@ -1,5 +1,9 @@
 # Solara Changelog
 
+## Version 1.68.0
+
+- Feature: `FileBrowser` and `FileBrowserMultiple` take `ellipsis="middle"` to cut long file names in the middle, so the end of the name, such as the file extension, stays visible. Hover a cut name to see it in full. [#1305](https://github.com/widgetti/solara/pull/1305)
+
 ## Version 1.67.0
 
 - Security: Solara server (Starlette and Flask) now refuses browser `comm_open` messages for targets outside the default allowlist (`jupyter.widget.control` and `solara.control`) and isolates `jupyter.widget.control` comms per session. See [GHSA-g7x3-9vv9-4pg3](https://github.com/widgetti/solara/security/advisories/GHSA-g7x3-9vv9-4pg3).
