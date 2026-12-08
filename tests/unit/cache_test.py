@@ -1,3 +1,4 @@
+import os
 import sys
 from types import ModuleType
 from typing import Any, Dict, Optional
@@ -171,7 +172,7 @@ def test_cache_disk(tmpdir):
 
 @pytest.mark.skipif(condition=redis is None or sys.platform.startswith("win"), reason="redis not installed")
 def test_cache_redis(tmpdir):
-    c = solara.cache.create("redis", clear=True, prefix=b"solara-test:cache:")
+    c = solara.cache.create("redis", clear=True, prefix=f"solara-test:{os.getpid()}:cache:".encode())
     c["a"] = 1
     assert c["a"] == 1
     assert len(c) == 1

@@ -43,10 +43,6 @@ jobs:
           venv-path: ${{ runner.temp }}/.venv
           enable-cache: false
 
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 20
-
       - name: Cache JS bundle
         id: cache-js-bundle-v2
         uses: actions/cache@v4
@@ -55,6 +51,11 @@ jobs:
             packages/solara-vuetify-app/dist
             packages/solara-vuetify3-app/dist
           key: ${{ runner.os }}-js-bundle-${{ hashFiles('packages/solara-vuetify-app/**', 'packages/solara-vuetify3-app/**', 'packages/solara-widget-manager/**', 'packages/solara-widget-manager8/src/**') }}
+
+      - uses: actions/setup-node@v6
+        if: steps.cache-js-bundle-v2.outputs.cache-hit != 'true'
+        with:
+          node-version: 20
 
       - name: Build solara widget manager
         if: steps.cache-js-bundle-v2.outputs.cache-hit != 'true'
@@ -82,26 +83,30 @@ jobs:
       - name: Install build tools
         run: uv pip install hatch
 
-      - name: Build solara
-        run: hatch build
-
-      - name: Build solara-assets2
-        run: (cd packages/solara-assets; hatch build)
+      - name: Build packages
+        run: |
+          set -euo pipefail
+          # Pre-create packages/solara-assets/dist so the parallel wheel and sdist builds do not
+          # race inside hatchling 1.26.3's non-atomic os.makedirs check.
+          mkdir -p packages/solara-assets/dist
+          # Build all six packages in parallel with isolated HATCH_DATA_DIRs so the five small
+          # packages overlap behind solara-assets2 without racing on Hatch's shared data dir.
+          pids=()
+          HATCH_DATA_DIR="$RUNNER_TEMP/hatch-solara" hatch build & pids+=($!)
+          (cd packages/solara-assets && HATCH_DATA_DIR="$RUNNER_TEMP/hatch-assets-wheel" hatch build -t wheel) & pids+=($!)
+          (cd packages/solara-assets && HATCH_DATA_DIR="$RUNNER_TEMP/hatch-assets-sdist" hatch build -t sdist) & pids+=($!)
+          (cd packages/solara-server && HATCH_DATA_DIR="$RUNNER_TEMP/hatch-server" hatch build) & pids+=($!)
+          (cd packages/pytest-ipywidgets && HATCH_DATA_DIR="$RUNNER_TEMP/hatch-pytest" hatch build) & pids+=($!)
+          (cd packages/solara-meta && HATCH_DATA_DIR="$RUNNER_TEMP/hatch-meta" hatch build) & pids+=($!)
+          (cd packages/solara-enterprise && HATCH_DATA_DIR="$RUNNER_TEMP/hatch-enterprise" hatch build) & pids+=($!)
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          exit "$status"
 
       - name: Check that changed solara-assets2 content has a new version
         run: python packages/solara-assets/check_version.py packages/solara-assets/dist/*.whl
-
-      - name: Build solara-server
-        run: (cd packages/solara-server; hatch build)
-
-      - name: Build pytest-ipywidgets
-        run: (cd packages/pytest-ipywidgets; hatch build)
-
-      - name: Build solara-meta
-        run: (cd packages/solara-meta; hatch build)
-
-      - name: Build solara-enterprise
-        run: (cd packages/solara-enterprise; hatch build)
 
       - name: Upload Test artifacts
         if: always()
@@ -239,6 +244,7 @@ jobs:
         id: prepare
         run: |
           mkdir test-results
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/ms-playwright" >> "$GITHUB_ENV"
           if [ -f ${{ env.LOCK_FILE_LOCATION }} ]; then
             echo "LOCKS_EXIST=true" >> "$GITHUB_OUTPUT"
           else
@@ -291,8 +297,22 @@ jobs:
               os.symlink(src, dst)
           '
 
+      - name: Cache playwright chromium
+        if: matrix.shard == 1
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles(env.LOCK_FILE_LOCATION) }}
+
+      - name: Restore playwright chromium cache
+        if: matrix.shard != 1
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles(env.LOCK_FILE_LOCATION) }}
+
       - name: Install playwright
-        # only chromium is used in these tests
+        # only chromium is used in these tests; fast no-op when restored from cache
         run: playwright install chromium
 
       - name: test
@@ -314,7 +334,7 @@ jobs:
         run: pytest tests/integration -n 3 --dist=loadgroup --max-worker-restart=0 --timeout=360 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
-        if: always()
+        if: failure() || github.event_name == 'schedule' || steps.prepare.outputs.LOCKS_EXIST == 'false'
         uses: actions/upload-artifact@v4
         with:
           name: test-results-integration-os${{ matrix.os }}-python${{ matrix.python-version }}-ipywidgets${{ matrix.ipywidgets_major }}-shard${{ matrix.shard }}
@@ -374,6 +394,7 @@ jobs:
         id: prepare
         run: |
           mkdir test-results
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/ms-playwright" >> "$GITHUB_ENV"
           if [ -f ${{ env.LOCK_FILE_LOCATION }} ]; then
             echo "LOCKS_EXIST=true" >> "$GITHUB_OUTPUT"
           else
@@ -434,8 +455,14 @@ jobs:
               os.symlink(src, dst)
           '
 
+      - name: Cache playwright chromium
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-vue3-${{ hashFiles(env.LOCK_FILE_LOCATION) }}
+
       - name: Install playwright
-        # only chromium is used in these tests
+        # only chromium is used in these tests; fast no-op when restored from cache
         run: playwright install chromium
 
       - name: test
@@ -459,7 +486,7 @@ jobs:
         run: pytest tests/integration -n 3 --dist=loadgroup --max-worker-restart=0 --deselect tests/integration/api_test.py::test_api_file_browser --deselect tests/integration/api_test.py::test_api_style --deselect tests/integration/api_test.py::test_api_cross_filter_select --deselect tests/integration/api_test.py::test_dataframe --deselect tests/integration/router_test.py::test_docs_basics --deselect tests/integration/server_test.py::test_docs_routes --deselect tests/integration/input_date_test.py::test_input_date_range --deselect tests/integration/reconnect_test.py::test_reconnect_fail --deselect tests/integration/enterprise/oauth_test.py::test_oauth_from_app_auth0 --deselect tests/integration/esm_test.py::test_ipyreact_module_hot_reload --timeout=360 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
-        if: always()
+        if: failure() || github.event_name == 'schedule' || steps.prepare.outputs.LOCKS_EXIST == 'false'
         uses: actions/upload-artifact@v4
         with:
           name: test-results-integration-vue3-os${{ matrix.os }}-ipywidgets${{ matrix.ipywidgets_major }}
@@ -513,6 +540,7 @@ jobs:
         id: prepare
         run: |
           mkdir test-results
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/ms-playwright" >> "$GITHUB_ENV"
           if [ -f ${{ env.LOCK_FILE_LOCATION }} ]; then
             echo "LOCKS_EXIST=true" >> "$GITHUB_OUTPUT"
           else
@@ -537,14 +565,19 @@ jobs:
       - name: Install
         if: github.event_name != 'schedule' && steps.prepare.outputs.LOCKS_EXIST == 'true'
         run: |
-          uv pip install -r ${{ env.LOCK_FILE_LOCATION }} \
-            `echo dist/*.whl`[all] \
-            `echo packages/solara-server/dist/*.whl`[all] \
-            `echo packages/solara-meta/dist/*.whl`[dev,documentation]
+          # The outer venv only runs tests/pyinstaller/pyinstaller_test.py (plus tests/conftest.py);
+          # the bundle itself builds in its own runtime-only venv below. Constrain against the lock.
+          uv pip install -c ${{ env.LOCK_FILE_LOCATION }} \
+            `echo dist/*.whl` \
+            `echo packages/solara-server/dist/*.whl` \
+            python-dotenv pytest pytest-asyncio pytest-playwright pytest-timeout playwright
 
-      - name: Build standalone executable
+      - name: Build standalone executable and install playwright
         run: |
           set -euo pipefail
+          # Download Chromium concurrently with the PyInstaller build.
+          playwright install chromium > "$RUNNER_TEMP/playwright-install.log" 2>&1 &
+          pw_pid=$!
           # Build in a clean runtime-only venv constrained by the lockfile so PyInstaller bundles
           # Solara and its runtime dependencies instead of dev/documentation tools (pytest,
           # playwright, jupyterlab, vaex, matplotlib, etc.).
@@ -573,10 +606,10 @@ jobs:
               os.symlink(src, dst)
           '
           (cd pyinstaller/minimal && "$bin_dir/pyinstaller" ./solara.spec --log-level INFO)
-
-      - name: Install playwright
-        # only chromium is used in these tests
-        run: playwright install chromium
+          if ! wait "$pw_pid"; then
+            cat "$RUNNER_TEMP/playwright-install.log"
+            exit 1
+          fi
 
       - name: Run solara server (pyinstaller)
         run: pyinstaller/minimal/dist/solara/solara --port 18765 &
@@ -590,7 +623,7 @@ jobs:
         run: pytest tests/pyinstaller --timeout=120 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning
 
       - name: Upload Test artifacts
-        if: always()
+        if: failure() || github.event_name == 'schedule' || steps.prepare.outputs.LOCKS_EXIST == 'false'
         uses: actions/upload-artifact@v4
         with:
           name: test-results-pyinstaller-os${{ matrix.os }}-python${{ matrix.python-version }}
@@ -628,6 +661,16 @@ jobs:
         with:
           name: solara-builds
 
+      - name: Configure pip cache
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+
+      - name: Cache pip wheels
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pip-cache
+          key: test-install-pip-${{ runner.os }}-${{ hashFiles('pyproject.toml', 'packages/*/pyproject.toml') }}
+          restore-keys: test-install-pip-${{ runner.os }}-
+
       - name: Debug
         run: ls -R dist
 
@@ -638,7 +681,6 @@ jobs:
             local py="$1"
             local port="$2"
             local venv="$RUNNER_TEMP/test-install-$py"
-            echo "::group::test-install Python $py"
             uv venv --seed --python "$py" "$venv"
             local bin_dir="$venv/bin"
             [ -d "$venv/Scripts" ] && bin_dir="$venv/Scripts"
@@ -685,13 +727,26 @@ jobs:
 
             "$pip_bin" install packages/solara-meta/dist/*.whl
             rm -f "test_${py}.py"
-            echo "::endgroup::"
           }
-          test_python "3.8" "8765"
-          test_python "3.13" "8766"
+          # Stream both installs live with a per-Python prefix so hangs show progress immediately,
+          # and preserve each process's exact exit code via pipefail.
+          (
+            set -o pipefail
+            ( test_python "3.8" "8765" ) 2>&1 | awk -v p="[py3.8] " '{print p $0; fflush()}'
+          ) &
+          pid_38=$!
+          (
+            set -o pipefail
+            ( test_python "3.13" "8766" ) 2>&1 | awk -v p="[py3.13] " '{print p $0; fflush()}'
+          ) &
+          pid_313=$!
+          rc_38=0
+          rc_313=0
+          wait "$pid_38" || rc_38=$?
+          wait "$pid_313" || rc_313=$?
+          [ "$rc_38" -eq 0 ] && [ "$rc_313" -eq 0 ]
 
   unit-test-vue3:
-    needs: [build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -708,18 +763,14 @@ jobs:
           cache-suffix: unit-vue3
           prune-cache: true
 
-      - uses: actions/download-artifact@v6
-        with:
-          name: solara-builds
-
       - name: Install
         run: |
-          uv pip install `echo dist/*.whl`[all] \
-            `echo packages/solara-server/dist/*.whl`[all] \
-            `echo packages/pytest-ipywidgets/dist/*.whl` \
-            `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
-            `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
-            diskcache redis "ipywidgets~=8.0"
+          uv pip install '.[all]' \
+            './packages/solara-server[all]' \
+            './packages/pytest-ipywidgets' \
+            './packages/solara-meta[dev,documentation]' \
+            './packages/solara-enterprise[ssg,auth]' \
+            diskcache redis "ipywidgets~=8.0" pytest-xdist
           # ipyvuetify 3 is prerelease only, so it needs an explicit specifier
           uv pip install --prerelease=allow "ipyvuetify>=3.0.0a1" "ipyvue>=3.0.0a1"
           python -c "import ipyvuetify, ipyvue; print('ipyvuetify', ipyvuetify.__version__, 'ipyvue', ipyvue.__version__)"
@@ -734,11 +785,10 @@ jobs:
           mv solara _solara
           # smaller scope than the ipyvuetify 1 matrix on purpose: no doctests and
           # no solara 2.0 mode yet, those can be added once this stays green
-          pytest tests/unit --timeout=60 --session-timeout=600 -v
+          pytest tests/unit -n 3 --max-worker-restart=0 --timeout=60 --session-timeout=600 -v
 
   unit-test:
     name: unit-test (${{ matrix.cache_id }})
-    needs: [build]
     runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15-intel' || 'windows-latest') }}
     timeout-minutes: 15
     strategy:
@@ -761,15 +811,10 @@ jobs:
             cache_id: "macos-3.12"
             lock_glob: "osmacos-python3.12-ipywidgets*.txt"
           - os: windows
-            pythons: "3.8"
-            uv_python: "3.8"
-            cache_id: "windows-3.8"
-            lock_glob: "oswindows-python3.8-ipywidgets*.txt"
-          - os: windows
-            pythons: "3.12"
-            uv_python: "3.12"
-            cache_id: "windows-3.12"
-            lock_glob: "oswindows-python3.12-ipywidgets*.txt"
+            pythons: "3.8 3.12"
+            uv_python: ""
+            cache_id: "windows"
+            lock_glob: "oswindows-*.txt"
 
     steps:
       - uses: actions/checkout@v6
@@ -783,10 +828,6 @@ jobs:
           cache-suffix: unit-${{ matrix.cache_id }}
           prune-cache: true
 
-      - uses: actions/download-artifact@v6
-        with:
-          name: solara-builds
-
       - name: Install environments
         id: install
         run: |
@@ -794,12 +835,6 @@ jobs:
           mkdir -p .ci-package-locks/unit
           any_diff=false
           any_missing=false
-          extra_pkgs=""
-          if [ "${{ matrix.os }}" != "windows" ]; then
-            # Run unit tests across all runner cores on Linux/macOS; Windows stays sequential
-            # because tests/unit/conftest.py uses os._exit on Windows CI.
-            extra_pkgs="pytest-xdist"
-          fi
           run_list=""
           for py in ${{ matrix.pythons }}; do
             for iw in 7.7 8.0; do
@@ -817,16 +852,13 @@ jobs:
                 # native packages (y-py, pywinpty) that lack wheels on some windows pythons.
                 # --only-binary pywinpty: ipywidgets 7 still pulls it in via notebook, and its
                 # latest sdist neither parses nor builds on python 3.8 - resolve to a wheel instead
-                uv pip install --python "$venv" --only-binary pywinpty `echo dist/*.whl`[all] \
-                  `echo packages/solara-server/dist/*.whl`[all] \
-                  `echo packages/pytest-ipywidgets/dist/*.whl` \
-                  `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
-                  `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
+                uv pip install --python "$venv" --only-binary pywinpty '.[all]' \
+                  './packages/solara-server[all]' \
+                  './packages/pytest-ipywidgets' \
+                  './packages/solara-meta[dev,documentation]' \
+                  './packages/solara-enterprise[ssg,auth]' \
                   diskcache redis "ipywidgets~=${iw}"
                 uv pip freeze --python "$venv" --exclude solara --exclude solara-ui --exclude solara-server --exclude pytest-ipywidgets --exclude solara-enterprise > "$lock"
-                if [ -n "$extra_pkgs" ]; then
-                  uv pip install --python "$venv" $extra_pkgs
-                fi
                 git diff -- "$lock" | tee "$diff_file"
                 [ -s "$diff_file" ] && any_diff=true
                 # a scheduled run only tests an environment whose dependencies changed. A new lock
@@ -838,12 +870,11 @@ jobs:
                 fi
               else
                 uv pip install --python "$venv" --only-binary pywinpty -r "$lock" \
-                  `echo dist/*.whl`[all] \
-                  `echo packages/solara-server/dist/*.whl`[all] \
-                  `echo packages/pytest-ipywidgets/dist/*.whl` \
-                  `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
-                  `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
-                  $extra_pkgs
+                  '.[all]' \
+                  './packages/solara-server[all]' \
+                  './packages/pytest-ipywidgets' \
+                  './packages/solara-meta[dev,documentation]' \
+                  './packages/solara-enterprise[ssg,auth]'
                 run_list="$run_list ${py}:${iw}"
               fi
               echo "::endgroup::"
@@ -859,32 +890,90 @@ jobs:
 
       - name: Run unit tests
         if: steps.install.outputs.RUN_LIST != ''
+        env:
+          PYTHONFAULTHANDLER: "1"
         run: |
           set -euo pipefail
           # otherwise Python's inspect cannot find the source code
           mv solara _solara
-          xdist_args=""
-          if [ "${{ matrix.os }}" != "windows" ]; then
-            # 2 workers leaves CPU headroom on 4-core runners so timing-sensitive unit tests do not stall
-            xdist_args="-n 2"
-          fi
-          # run every environment, also after a failure, so that one run shows all failures
+          # Run 4 pytest processes in parallel without pytest-xdist:
+          # - Ubuntu/Windows have 4 venvs (3.8/3.12 x 7.7/8.0), so run 1 process per venv (4 total).
+          # - macOS has 2 venvs per job (7.7 and 8.0), so run both normal and Solara 2.0 modes
+          #   concurrently (4 total).
+          # Stream every worker's output live with a prefix so hangs are visible immediately, and
+          # capture each worker's exact wait exit status so an abrupt crash never passes the job.
+          # Run every environment, also after a failure, so that one run shows all failures.
           failed=""
+          pids=()
+          labels=()
+          fail_files=()
           for pair in ${{ steps.install.outputs.RUN_LIST }}; do
             py="${pair%%:*}"
             iw="${pair##*:}"
             venv="$RUNNER_TEMP/venv-${py}-${iw}"
             bin_dir="$venv/bin"
             [ -d "$venv/Scripts" ] && bin_dir="$venv/Scripts"
-            echo "::group::Unit tests Python $py / ipywidgets $iw"
-            "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v || failed="$failed ${pair}"
-            echo "::endgroup::"
-            echo "::group::Unit tests Python $py / ipywidgets $iw (Solara 2.0)"
-            SOLARA_ALLOW_REACTIVE_BOOLEAN=0 \
-            SOLARA_DEFAULT_CONTAINER="Fragment" \
-            SOLARA_STORAGE_MUTATION_DETECTION=1 \
-              "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v || failed="$failed ${pair}(solara-2.0)"
-            echo "::endgroup::"
+            if [ "${{ matrix.os }}" = "macos" ]; then
+              fail1="$RUNNER_TEMP/unit-${py}-${iw}-v1.failed"
+              rm -f "$fail1"
+              (
+                set -o pipefail
+                (
+                  "$bin_dir/pytest" tests/unit --doctest-modules -o "cache_dir=$RUNNER_TEMP/pytest-cache-${py}-${iw}-v1" --durations=20 --timeout=60 --session-timeout=600 -v \
+                    || { rc=$?; printf '%s' " ${pair}" > "$fail1"; exit "$rc"; }
+                ) 2>&1 | awk -v p="[${pair}] " '{print p $0; fflush()}'
+              ) &
+              pids+=($!)
+              labels+=("$pair")
+              fail_files+=("$fail1")
+
+              fail2="$RUNNER_TEMP/unit-${py}-${iw}-v2.failed"
+              rm -f "$fail2"
+              (
+                set -o pipefail
+                (
+                  SOLARA_ALLOW_REACTIVE_BOOLEAN=0 \
+                  SOLARA_DEFAULT_CONTAINER="Fragment" \
+                  SOLARA_STORAGE_MUTATION_DETECTION=1 \
+                    "$bin_dir/pytest" tests/unit --doctest-modules -o "cache_dir=$RUNNER_TEMP/pytest-cache-${py}-${iw}-v2" --durations=20 --timeout=60 --session-timeout=600 -v \
+                    || { rc=$?; printf '%s' " ${pair}(solara-2.0)" > "$fail2"; exit "$rc"; }
+                ) 2>&1 | awk -v p="[${pair}:v2] " '{print p $0; fflush()}'
+              ) &
+              pids+=($!)
+              labels+=("${pair}(solara-2.0)")
+              fail_files+=("$fail2")
+            else
+              fail_file="$RUNNER_TEMP/unit-${py}-${iw}.failed"
+              cache_dir="$RUNNER_TEMP/pytest-cache-${py}-${iw}"
+              rm -f "$fail_file"
+              (
+                set -o pipefail
+                (
+                  sub_failed=""
+                  "$bin_dir/pytest" tests/unit --doctest-modules -o "cache_dir=$cache_dir" --durations=20 --timeout=60 --session-timeout=600 -v || sub_failed="$sub_failed ${pair}"
+                  SOLARA_ALLOW_REACTIVE_BOOLEAN=0 \
+                  SOLARA_DEFAULT_CONTAINER="Fragment" \
+                  SOLARA_STORAGE_MUTATION_DETECTION=1 \
+                    "$bin_dir/pytest" tests/unit --doctest-modules -o "cache_dir=$cache_dir" --durations=20 --timeout=60 --session-timeout=600 -v || sub_failed="$sub_failed ${pair}(solara-2.0)"
+                  if [ -n "$sub_failed" ]; then
+                    printf '%s' "$sub_failed" > "$fail_file"
+                    exit 1
+                  fi
+                ) 2>&1 | awk -v p="[${pair}] " '{print p $0; fflush()}'
+              ) &
+              pids+=($!)
+              labels+=("$pair")
+              fail_files+=("$fail_file")
+            fi
+          done
+          for i in "${!pids[@]}"; do
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            if [ -f "${fail_files[$i]}" ]; then
+              failed="$failed$(cat "${fail_files[$i]}")"
+            elif [ "$rc" -ne 0 ]; then
+              failed="$failed ${labels[$i]}(exit-$rc)"
+            fi
           done
           if [ -n "$failed" ]; then
             echo "::error::Unit tests failed for:$failed"
