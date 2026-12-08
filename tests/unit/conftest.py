@@ -2,6 +2,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 from typing import List
 
 import pytest
@@ -47,17 +48,19 @@ def pytest_unconfigure(config):
     closer.start()
     closer.join(timeout=_RELOADER_CLOSE_TIMEOUT)
 
+    # a clean-up error must fail the run on every exit path below, also the ones that skip pytest
+    status = _exitstatus or (1 if errors else 0)
+    for exc in errors:
+        sys.stderr.write("ERROR: reloader clean-up raised:\n" + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+
     if closer.is_alive() or any(o.is_alive() for o in getattr(reload.reloader.watcher, "observers", ())):
         sys.stderr.write(
             f"WARNING: reloader clean-up did not stop watchdog observer thread(s) within {_RELOADER_CLOSE_TIMEOUT:g}s; "
-            f"forcing exit with status {_exitstatus} so the interpreter does not finalize with live watchdog threads.\n"
+            f"forcing exit with status {status} so the interpreter does not finalize with live watchdog threads.\n"
         )
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(_exitstatus)
-
-    if errors:
-        raise errors[0]
+        os._exit(status)
 
     # On Windows CI, lingering non-daemon threads (from websockets/ipykernel)
     # keep the Python process alive for hours after pytest has reported all
@@ -69,7 +72,10 @@ def pytest_unconfigure(config):
         # os._exit skips buffer flushing, and stdout is block-buffered on CI (a pipe)
         sys.stdout.flush()
         sys.stderr.flush()
-        os._exit(_exitstatus)
+        os._exit(status)
+
+    if errors:
+        raise errors[0]
 
 
 @pytest.fixture(autouse=True)
