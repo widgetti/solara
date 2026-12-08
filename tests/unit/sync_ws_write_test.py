@@ -135,7 +135,8 @@ def test_a_frame_from_the_loop_does_not_wait_for_a_slow_client(writer_and_peer):
     start = time.perf_counter()
     protocol.write_frame_sync(True, 0x9, b"ping-payload")  # the keepalive ping, as the loop sends it
     elapsed = time.perf_counter() - start
-    assert elapsed < 0.5
+    # peer has not started reading yet, so a blocking write would hang until the 60s test timeout
+    assert elapsed < 5.0
     # both frames arrive whole once the client reads again, the data frame first
     frames = [recv_frame(peer), recv_frame(peer)]
     render.join(timeout=10)
@@ -147,7 +148,8 @@ def test_a_big_frame_from_the_loop_is_finished_by_a_thread(writer_and_peer):
     writer, protocol, peer = writer_and_peer
     start = time.perf_counter()
     protocol.write_frame_sync(True, 0x2, BIG.encode())  # the socket takes only a part
-    assert time.perf_counter() - start < 0.5
+    # peer has not started reading yet, so a blocking write would hang until the 60s test timeout
+    assert time.perf_counter() - start < 5.0
     assert writer._loop_frames_written is not None  # a thread writes the rest
     render, _ = in_thread(writer.send_text, "after")
     frames = [recv_frame(peer), recv_frame(peer)]
