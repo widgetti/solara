@@ -162,13 +162,13 @@ git push --force-with-lease
 
 ### CI Checks
 
-After pushing a PR, CI runs ~26 checks including:
+After pushing a PR, CI runs ~30 checks including:
 - **Code quality** (~1 min): ruff, mypy, pre-commit
-- **Unit tests** (~2-5.5 min): Multiple Python versions (3.8, 3.12) and OS (ubuntu, macos, windows); macOS Intel runners can vary up to ~5.5 min
-- **Integration tests** (~3-6.5 min per shard): Browser-based tests with Playwright, in two shards per OS and ipywidgets version
-- **Build/install tests** (~1-3 min): Package installation and PyInstaller verification
+- **Unit tests** (~2-6.5 min): Multiple Python versions (3.8, 3.12) and OS (ubuntu, macos, windows); macOS Intel runners can vary up to ~6.5 min
+- **Integration tests** (~3-5 min per shard): Browser-based tests with Playwright (2 shards on Ubuntu and Vue 3, 3 on Windows ipywidgets 7, 4 on Windows ipywidgets 8)
+- **Build/install tests** (~1-3.5 min): Package installation and PyInstaller verification
 
-Total CI time: **~7-8 minutes**
+Total CI time: **~6-7 minutes**
 
 ### Monitoring PR Status
 

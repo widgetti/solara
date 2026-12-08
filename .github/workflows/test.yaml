@@ -206,17 +206,75 @@ jobs:
       matrix:
         # just ubuntu and windows give enough confidence
         # osx should work fine (and we test that locally often)
-        os: [ubuntu, windows]
-        ipywidgets_major: ["7", "8"]
-        shard: [1, 2]
+        # ubuntu: 2 shards each; windows 7: 3 shards; windows 8: 4 shards
         include:
-          - ipywidgets_major: "7"
+          - os: ubuntu
+            ipywidgets_major: "7"
             ipywidgets: "7.7"
             python-version: "3.9"
-          - ipywidgets_major: "8"
+            shard: 1
+            shard_total: 2
+          - os: ubuntu
+            ipywidgets_major: "7"
+            ipywidgets: "7.7"
+            python-version: "3.9"
+            shard: 2
+            shard_total: 2
+          - os: ubuntu
+            ipywidgets_major: "8"
             ipywidgets: "8.0"
             # AnyIO 4.14 requires Python >=3.10.
             python-version: "3.10"
+            shard: 1
+            shard_total: 2
+          - os: ubuntu
+            ipywidgets_major: "8"
+            ipywidgets: "8.0"
+            python-version: "3.10"
+            shard: 2
+            shard_total: 2
+          - os: windows
+            ipywidgets_major: "7"
+            ipywidgets: "7.7"
+            python-version: "3.9"
+            shard: 1
+            shard_total: 3
+          - os: windows
+            ipywidgets_major: "7"
+            ipywidgets: "7.7"
+            python-version: "3.9"
+            shard: 2
+            shard_total: 3
+          - os: windows
+            ipywidgets_major: "7"
+            ipywidgets: "7.7"
+            python-version: "3.9"
+            shard: 3
+            shard_total: 3
+          - os: windows
+            ipywidgets_major: "8"
+            ipywidgets: "8.0"
+            python-version: "3.10"
+            shard: 1
+            shard_total: 4
+          - os: windows
+            ipywidgets_major: "8"
+            ipywidgets: "8.0"
+            python-version: "3.10"
+            shard: 2
+            shard_total: 4
+          - os: windows
+            ipywidgets_major: "8"
+            ipywidgets: "8.0"
+            python-version: "3.10"
+            shard: 3
+            shard_total: 4
+          - os: windows
+            ipywidgets_major: "8"
+            ipywidgets: "8.0"
+            python-version: "3.10"
+            shard: 4
+            shard_total: 4
     env:
       LOCK_FILE_LOCATION: .ci-package-locks/integration/os${{ matrix.os }}-python${{ matrix.python-version }}-ipywidgets${{ matrix.ipywidgets_major }}.txt
       DIFF_FILE_LOCATION: diff-integration-os${{ matrix.os }}-python${{ matrix.python-version }}-ipywidgets${{ matrix.ipywidgets_major }}.txt
@@ -322,7 +380,7 @@ jobs:
           AUTH0_PASSWORD: ${{ secrets.AUTH0_PASSWORD }}
           FIEF_USERNAME: maartenbreddels+solara-test@gmail.com
           FIEF_PASSWORD: ${{ secrets.FIEF_PASSWORD }}
-          SOLARA_TEST_SHARD: ${{ matrix.shard }}/2
+          SOLARA_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shard_total }}
         # TODO: we used to also run the (cheap) unittests, to get better coverage report, but that gives errors
         # it seems on CI that the default playwright timeout is not (always?) respected, also, if the --timeout argument
         # is shorter than the timeout of playwright, we get no good error message, summary: always keep above 30!
@@ -330,7 +388,7 @@ jobs:
         # and voila servers, and each may take up to 120 seconds (SUBPROCESS_SERVER_START_TIMEOUT)
         # -n 3: keep in sync with the port spacing in tests/integration/conftest.py — more workers
         # would put ports outside the valid auth0 callback range (18765-18770)
-        # --dist=loadgroup: no test has a group yet; --max-worker-restart=0 avoids a lost-worker hang
+        # --dist=loadgroup keeps each subprocess runner on one worker; --max-worker-restart=0 avoids a lost-worker hang
         run: pytest tests/integration -n 3 --dist=loadgroup --max-worker-restart=0 --timeout=360 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
@@ -365,6 +423,7 @@ jobs:
         # just 1 version, it's heavy
         python-version: ["3.10"]
         ipywidgets_major: ["8"]
+        shard: [1, 2]
         include:
           - ipywidgets_major: "8"
             ipywidgets: "8.0"
@@ -385,6 +444,7 @@ jobs:
           cache-dependency-glob: ${{ env.LOCK_FILE_LOCATION }}
           cache-suffix: integration-vue3-${{ matrix.os }}-ipywidgets${{ matrix.ipywidgets_major }}
           prune-cache: true
+          save-cache: ${{ matrix.shard == 1 && 'auto' || 'false' }}
 
       - uses: actions/download-artifact@v6
         with:
@@ -456,7 +516,15 @@ jobs:
           '
 
       - name: Cache playwright chromium
+        if: matrix.shard == 1
         uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-vue3-${{ hashFiles(env.LOCK_FILE_LOCATION) }}
+
+      - name: Restore playwright chromium cache
+        if: matrix.shard != 1
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ms-playwright
           key: playwright-chromium-${{ runner.os }}-vue3-${{ hashFiles(env.LOCK_FILE_LOCATION) }}
@@ -472,6 +540,7 @@ jobs:
           AUTH0_PASSWORD: ${{ secrets.AUTH0_PASSWORD }}
           FIEF_USERNAME: maartenbreddels+solara-test@gmail.com
           FIEF_PASSWORD: ${{ secrets.FIEF_PASSWORD }}
+          SOLARA_TEST_SHARD: ${{ matrix.shard }}/2
         # TODO: we used to also run the (cheap) unittests, to get better coverage report, but that gives errors
         # it seems on CI that the default playwright timeout is not (always?) respected, also, if the --timeout argument
         # is shorter than the timeout of playwright, we get no good error message, summary: always keep above 30!
@@ -482,14 +551,14 @@ jobs:
         # 'select two dates' label there), the reconnect dialog, the auth0 login
         # flow and ipyreact module hot reload (fixed in ipyvue, drop this one
         # once that ships). Shrink this list, do not grow it.
-        # --dist=loadgroup: no test has a group yet; --max-worker-restart=0 avoids a lost-worker hang
+        # --dist=loadgroup keeps each subprocess runner on one worker; --max-worker-restart=0 avoids a lost-worker hang
         run: pytest tests/integration -n 3 --dist=loadgroup --max-worker-restart=0 --deselect tests/integration/api_test.py::test_api_file_browser --deselect tests/integration/api_test.py::test_api_style --deselect tests/integration/api_test.py::test_api_cross_filter_select --deselect tests/integration/api_test.py::test_dataframe --deselect tests/integration/router_test.py::test_docs_basics --deselect tests/integration/server_test.py::test_docs_routes --deselect tests/integration/input_date_test.py::test_input_date_range --deselect tests/integration/reconnect_test.py::test_reconnect_fail --deselect tests/integration/enterprise/oauth_test.py::test_oauth_from_app_auth0 --deselect tests/integration/esm_test.py::test_ipyreact_module_hot_reload --timeout=360 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
         if: failure() || github.event_name == 'schedule' || steps.prepare.outputs.LOCKS_EXIST == 'false'
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-integration-vue3-os${{ matrix.os }}-ipywidgets${{ matrix.ipywidgets_major }}
+          name: test-results-integration-vue3-os${{ matrix.os }}-ipywidgets${{ matrix.ipywidgets_major }}-shard${{ matrix.shard }}
           path: |
             test-results
             ${{ env.DIFF_FILE_LOCATION }}
@@ -497,7 +566,7 @@ jobs:
           include-hidden-files: true
 
       - name: Upload CI package locks
-        if: steps.install_no_lock.outputs.HAS_DIFF == 'true' || steps.prepare.outputs.LOCKS_EXIST == 'false'
+        if: matrix.shard == 1 && (steps.install_no_lock.outputs.HAS_DIFF == 'true' || steps.prepare.outputs.LOCKS_EXIST == 'false')
         uses: actions/upload-artifact@v4
         with:
           name: ci-package-locks-integration-vue3-os${{ matrix.os }}-ipywidgets${{ matrix.ipywidgets_major }}
@@ -642,7 +711,11 @@ jobs:
           include-hidden-files: true
 
   test-install:
-    needs: [build]
+    # Wait for code-quality and unit-test-vue3 so integration-test (11), integration-test-vue3 (2),
+    # and pyinstaller-test (3) claim runner slots first alongside the 4 unit-test jobs (20 total
+    # under the GitHub Free cap). test-install still queues ~45-90s until those slots free up,
+    # keeping it off the critical path.
+    needs: [build, code-quality, unit-test-vue3]
     runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15-intel' || 'windows-latest') }}
     strategy:
       fail-fast: false
