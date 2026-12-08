@@ -5,7 +5,7 @@ import pytest
 
 import solara.server.app
 import solara.server.kernel_context
-from solara.server import kernel
+from solara.server import kernel, reload
 from solara.server.kernel_context import VirtualKernelContext
 
 
@@ -18,6 +18,13 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 def pytest_unconfigure(config):
+    # Stop and join watchdog observer threads (FSEvents on macOS) before interpreter shutdown
+    # so a running C-extension callback thread cannot segfault during Py_FinalizeEx.
+    reload.reloader.close()
+    for observer in getattr(reload.reloader.watcher, "observers", ()):
+        if observer.is_alive():
+            observer.join(timeout=2)
+
     # On Windows CI, lingering non-daemon threads (from websockets/ipykernel)
     # keep the Python process alive for hours after pytest has reported all
     # tests passed. Force-exit with the correct status so the job completes.

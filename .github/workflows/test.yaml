@@ -890,14 +890,16 @@ jobs:
 
       - name: Run unit tests
         if: steps.install.outputs.RUN_LIST != ''
+        env:
+          PYTHONFAULTHANDLER: "1"
         run: |
           set -euo pipefail
           # otherwise Python's inspect cannot find the source code
           mv solara _solara
-          # Use all 4 runner cores without pytest-xdist:
+          # Run 4 pytest processes in parallel without pytest-xdist:
           # - Ubuntu/Windows have 4 venvs (3.8/3.12 x 7.7/8.0), so run 1 process per venv (4 total).
           # - macOS has 2 venvs per job (7.7 and 8.0), so run both normal and Solara 2.0 modes
-          #   concurrently (4 total) across all 4 cores.
+          #   concurrently (4 total).
           # Stream every worker's output live with a prefix so hangs are visible immediately, and
           # capture each worker's exact wait exit status so an abrupt crash never passes the job.
           # Run every environment, also after a failure, so that one run shows all failures.
