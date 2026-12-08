@@ -1,5 +1,29 @@
 # Solara Changelog
 
+## Version 1.67.0
+
+- Security: Solara server (Starlette and Flask) now refuses browser `comm_open` messages for targets outside the default allowlist (`jupyter.widget.control` and `solara.control`) and isolates `jupyter.widget.control` comms per session. See [GHSA-g7x3-9vv9-4pg3](https://github.com/widgetti/solara/security/advisories/GHSA-g7x3-9vv9-4pg3).
+  Apps that run in Jupyter or Voila use that system's kernel and are not covered.
+  Apps that need extra browser-opened comm targets can allow them with `SOLARA_ALLOWED_COMM_TARGETS`.
+- Security: Hardened the `/_solara/cdn/` asset proxy across Starlette, Flask, and Jupyter handlers. See [GHSA-37ff-hvvm-cqrq](https://github.com/widgetti/solara/security/advisories/GHSA-37ff-hvvm-cqrq).
+  The proxy now serves only known static asset types with their real `Content-Type` (serving all other files, including `.html` and `.svg`, as `text/plain; charset=utf-8`), adds `X-Content-Type-Options: nosniff` and `Content-Security-Policy` headers on every response, enforces streaming file-size (`SOLARA_ASSETS_PROXY_CACHE_MAX_FILE_SIZE`, default `50MB`) and LRU total-cache (`SOLARA_ASSETS_PROXY_CACHE_MAX_SIZE`, default `256MB`) limits, and adds `SOLARA_ASSETS_PROXY_LOCAL_ONLY` to serve only preinstalled and cached files.
+- Bug Fix: Stripped trailing slashes from `SOLARA_ASSETS_CDN` when rendering asset URLs with `SOLARA_ASSETS_PROXY=False`, avoiding double slashes in CDN URLs.
+- Security: `solara.Markdown` and `solara.MarkdownIt` no longer compile rendered HTML or `style` strings as Vue templates, preventing Vue template injection (`{{ ... }}` and Vue directives). See [GHSA-w47v-m77r-8j9r](https://github.com/widgetti/solara/security/advisories/GHSA-w47v-m77r-8j9r).
+- Security: `solara.Markdown` and `solara.MarkdownIt` now sanitize rendered HTML and block dangerous URL schemes (such as `javascript:`) with `nh3` by default (`unsafe_allow_html=False`). See [GHSA-w47v-m77r-8j9r](https://github.com/widgetti/solara/security/advisories/GHSA-w47v-m77r-8j9r).
+  In sanitized output, `id` attributes and matching `#` anchor links receive a `solara-md-` prefix (so deep links like `page#section` into sanitized markdown change), and `class` values outside the allow list are removed.
+  Pass `unsafe_allow_html=True` only for trusted markdown that needs raw HTML.
+  Autorouted `.md` pages keep raw HTML enabled (`unsafe_allow_html=True`) because they already run trusted `solara` code blocks.
+- Security: `solara.lab.ChatMessage` now renders avatar initials as plain text instead of raw HTML. See [GHSA-w47v-m77r-8j9r](https://github.com/widgetti/solara/security/advisories/GHSA-w47v-m77r-8j9r).
+- Packaging: The `solara-ui[markdown]` extra now requires `nh3>=0.2.13`.
+  `solara.Markdown` raises `ModuleNotFoundError` when `nh3` is missing. If you installed `markdown` and `pymdown-extensions` by hand instead of the extra, also install `nh3`.
+- Security / Breaking Change: Solara now checks the `Origin` header of kernel websocket connections, so only the app's own pages can open them. See [GHSA-mj6p-2jwg-rx62](https://github.com/widgetti/solara/security/advisories/GHSA-mj6p-2jwg-rx62).
+  Upgrade note: deployments behind a reverse proxy that rewrites `Host` without setting `X-Forwarded-Host`, or pages on another origin that open the kernel websocket directly, must set `SOLARA_BASE_URL` or `SOLARA_ALLOWED_ORIGINS`. See [Allowed origins](/documentation/getting_started/deploying/self-hosted#allowed-origins).
+- Security: `Script-Name`, `X-Script-Name`, and request `Host` values now apply per request and per session instead of persisting in process-global `settings.main.root_path` or `settings.main.base_url`. See [GHSA-rrg2-23gm-m8p2](https://github.com/widgetti/solara/security/advisories/GHSA-rrg2-23gm-m8p2).
+  Solara validates request-supplied root paths in Starlette and Flask as plain absolute paths starting with one `/` (refusing `//`, schemes, backslashes, quotes, angle brackets, control characters, and `.`/`..` or percent-encoded dot segments), escapes them in HTML and JavaScript, and sends `Vary: Script-Name, X-Script-Name`.
+  Behavior change: an explicit ASGI `root_path` (`uvicorn --root-path` or `Mount`) now wins over `Script-Name`/`X-Script-Name` headers (previously the header won). Set `SOLARA_ROOT_PATH` only if you want to lock the prefix or need it outside a request or kernel session.
+- Security: Also upgrade `ipyvue` to 1.14.0 or later (ipyvuetify 1.x) or to 3.2.0 or later (ipyvuetify 3.x). `pip install -U solara` does not upgrade it. See [GHSA-6vxm-7qrf-6c5x](https://github.com/widgetti/ipyvue/security/advisories/GHSA-6vxm-7qrf-6c5x).
+- Breaking Change: `solara.Markdown` and `solara.MarkdownIt` now render a `MarkdownWidget`. The rendered HTML is in its `html` trait, not in `template`. Tests that read the rendered HTML from the widget's `template` must read `html`.
+
 ## Version 1.66.5
 
 - Bug Fix: `Column` accepts a `dict[str, str]` style again without a type checker error. 1.66.4 typed `style` as a `Dict` with mixed values, which rejected the most common style. [#1301](https://github.com/widgetti/solara/pull/1301)
