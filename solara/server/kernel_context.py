@@ -271,58 +271,67 @@ class VirtualKernelContext:
                 logger.error("Tried to close a kernel context that is already closed: %s", self.id)
                 return
             logger.info("Shut down virtual kernel: %s", self.id)
-            for f in reversed(self._on_close_callbacks):
-                f()
-            had_app = self.app_object is not None
-            if self.app_object is not None:
-                if isinstance(self.app_object, reacton.core._RenderContext):
+            had_app = False
+            try:
+                for f in reversed(self._on_close_callbacks):
                     try:
-                        self.app_object.close()
+                        f()
                     except Exception as e:
-                        logger.exception("Could not close render context: %s", e)
-                        # we want to continue, so we at least close all widgets
-                # drop the reference: anything that still (indirectly) references this
-                # closed context should not keep the whole render tree alive with it
-                self.app_object = None
-            widgets.Widget.close_all()
-            # what if we reference each other
-            # import gc
-            # gc.collect()
-            self.kernel.close()
-            self.kernel = None  # type: ignore
-            self._fake_ipython = None
-            # Only remove our OWN slot: a reconnect that raced this close (it treats a closing
-            # context as absent, see initialize_virtual_kernel) may have already installed a fresh
-            # context under this id. Deleting unconditionally would drop the replacement.
-            if contexts.get(self.id) is self:
-                del contexts[self.id]
-            del current_context[get_current_thread_key()]
-            # We saw in memleak_test that there are sometimes other entries in current_context
-            # In which _DummyThread's reference this context, so we remove those references too
-            # TODO: Think about what to do with those Threads
-            _contexts = current_context.copy()
-            for key, _ctx in _contexts.items():
-                if _ctx is self:
-                    del current_context[key]
-            self.closed_event.set()
+                        logger.exception("Could not run on_close callback: %s", e)
+                had_app = self.app_object is not None
+                if self.app_object is not None:
+                    if isinstance(self.app_object, reacton.core._RenderContext):
+                        try:
+                            self.app_object.close()
+                        except Exception as e:
+                            logger.exception("Could not close render context: %s", e)
+                            # we want to continue, so we at least close all widgets
+                    # drop the reference: anything that still (indirectly) references this
+                    # closed context should not keep the whole render tree alive with it
+                    self.app_object = None
+                try:
+                    widgets.Widget.close_all()
+                except Exception as e:
+                    logger.exception("Could not close widgets: %s", e)
+                # what if we reference each other
+                # import gc
+                # gc.collect()
+                if self.kernel is not None:
+                    try:
+                        self.kernel.close()
+                    except Exception as e:
+                        logger.exception("Could not close kernel: %s", e)
+                    self.kernel = None  # type: ignore
+                self._fake_ipython = None
+            finally:
+                # Only remove our OWN slot: a reconnect that raced this close (it treats a closing
+                # context as absent, see initialize_virtual_kernel) may have already installed a fresh
+                # context under this id. Deleting unconditionally would drop the replacement.
+                # Do not take _init_lock here: initialize_virtual_kernel holds _init_lock while
+                # running on_kernel_start callbacks, so taking _init_lock in close() deadlocks if a
+                # callback closes a context (and inverts lock order with self.lock). A tiny race
+                # remains if a replacement is installed between contexts.get() and del, which is
+                # accepted to keep close() deadlock-free; tolerating KeyError handles concurrent
+                # contexts.clear() in AppScript.close().
+                if contexts.get(self.id) is self:
+                    try:
+                        del contexts[self.id]
+                    except KeyError:
+                        pass
+                current_context.pop(get_current_thread_key(), None)
+                # We saw in memleak_test that there are sometimes other entries in current_context
+                # In which _DummyThread's reference this context, so we remove those references too
+                # TODO: Think about what to do with those Threads
+                _contexts = current_context.copy()
+                for key, _ctx in _contexts.items():
+                    if _ctx is self:
+                        current_context.pop(key, None)
+                self.closed_event.set()
         # only when the kernel rendered an app: a bare context holds nothing worth a full
         # collection, and a gc storm from many short-lived contexts (e.g. the unit test
         # suite closes one per test) pauses all threads, breaking timing-sensitive code
         if had_app and solara.server.settings.kernel.gc_after_close:
             _schedule_gc_after_kernel_close()
-
-    def _state_reset(self):
-        state_directory = Path(".") / "states"
-        state_directory.mkdir(exist_ok=True)
-        path = state_directory / f"{self.id}.pickle"
-        path = path.absolute()
-        try:
-            path.unlink()
-        except:  # noqa
-            pass
-        del contexts[self.id]
-        key = get_current_thread_key()
-        del current_context[key]
 
     def state_save(self, state_directory: os.PathLike):
         path = Path(state_directory) / f"{self.id}.pickle"
