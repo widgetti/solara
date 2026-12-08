@@ -445,3 +445,29 @@ def test_kernel_close_closes_kernel_even_when_on_close_callback_raises(monkeypat
     assert context.kernel is None
     assert context.closed_event.is_set()
     assert "kernel-id-onclose-raises" not in kernel_context.contexts
+
+
+def test_kernel_close_closes_kernel_when_on_close_callback_is_cancelled(monkeypatch):
+    # asyncio.CancelledError is a BaseException: it passes the `except Exception` around each
+    # callback. The kernel must still close before close() marks the context as closed.
+    context = kernel_context.initialize_virtual_kernel("session-id-1", "kernel-id-onclose-cancelled", Mock())
+    kernel_closed: list = []
+    real_kernel_close = context.kernel.close
+
+    def tracked_kernel_close():
+        kernel_closed.append(True)
+        real_kernel_close()
+
+    monkeypatch.setattr(context.kernel, "close", tracked_kernel_close)
+
+    def cancelled_cb():
+        raise asyncio.CancelledError()
+
+    context.on_close(cancelled_cb)
+
+    with pytest.raises(asyncio.CancelledError):
+        context.close()
+    assert kernel_closed == [True]
+    assert context.kernel is None
+    assert context.closed_event.is_set()
+    assert "kernel-id-onclose-cancelled" not in kernel_context.contexts
