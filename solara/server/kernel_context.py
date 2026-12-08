@@ -296,6 +296,9 @@ class VirtualKernelContext:
                 # what if we reference each other
                 # import gc
                 # gc.collect()
+            finally:
+                # also when a callback raises a BaseException (e.g. asyncio.CancelledError): once
+                # closed_event is set, a later close() returns early, so the kernel would leak
                 if self.kernel is not None:
                     try:
                         self.kernel.close()
@@ -303,7 +306,6 @@ class VirtualKernelContext:
                         logger.exception("Could not close kernel: %s", e)
                     self.kernel = None  # type: ignore
                 self._fake_ipython = None
-            finally:
                 # Only remove our OWN slot: a reconnect that raced this close (it treats a closing
                 # context as absent, see initialize_virtual_kernel) may have already installed a fresh
                 # context under this id. Deleting unconditionally would drop the replacement.
