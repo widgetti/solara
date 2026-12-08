@@ -97,6 +97,7 @@ class ServerFlask(ServerBase):
         self.app = flask_app or app
         self.url_prefix = url_prefix
         self.server = None
+        self._extra_servers: List[HTTPServer] = []
 
     def has_started(self):
         return server.is_ready(f"http://{self.host}:{self.port}{self.url_prefix}")
@@ -105,14 +106,51 @@ class ServerFlask(ServerBase):
         if self.server:
             assert isinstance(self.server, HTTPServer)
             self.server.shutdown()  # type: ignore
+        for extra in list(self._extra_servers):
+            extra.shutdown()
 
     def serve(self):
         from werkzeug.serving import make_server
 
-        self.server = make_server(self.host, self.port, self.app, threaded=True)  # type: ignore
+        extra_threads: List[threading.Thread] = []
+        if self.host == "localhost":
+            # Match ServerStarlette (uvicorn): bind both IPv4 and IPv6 loopback.
+            # On Windows, "localhost" resolves to ::1 first, so an IPv4-only Flask
+            # server stalls every new client connection for ~2s waiting for ::1 to fail.
+            self.server = make_server("127.0.0.1", self.port, self.app, threaded=True)  # type: ignore
+            try:
+                ipv6_server = make_server("::1", self.port, self.app, threaded=True)  # type: ignore
+            except (OSError, SystemExit):
+                # no IPv6 loopback, or the port is taken there: we still serve on IPv4.
+                # werkzeug turns a failed bind into SystemExit
+                ipv6_server = None
+            if ipv6_server is not None:
+                assert isinstance(ipv6_server, HTTPServer)
+                self._extra_servers.append(ipv6_server)
+                thread = threading.Thread(
+                    target=ipv6_server.serve_forever,
+                    kwargs={"poll_interval": 0.05},
+                    name="test-server-thread-ipv6",
+                    daemon=True,
+                )
+                thread.start()
+                extra_threads.append(thread)
+        else:
+            self.server = make_server(self.host, self.port, self.app, threaded=True)  # type: ignore
+
         assert isinstance(self.server, HTTPServer)
         self.started.set()
-        self.server.serve_forever(poll_interval=0.05)  # type: ignore
+        try:
+            self.server.serve_forever(poll_interval=0.05)  # type: ignore
+        finally:
+            self.server.server_close()
+            for extra in list(self._extra_servers):
+                extra.shutdown()
+            for thread in extra_threads:
+                thread.join(5)
+            for extra in list(self._extra_servers):
+                extra.server_close()
+            self._extra_servers.clear()
 
 
 @blueprint.route("/jupyter/api/kernels/<id>")

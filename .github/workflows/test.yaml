@@ -27,6 +27,7 @@ defaults:
     shell: bash {0}
 
 # ubuntu-latest (26.04) has no python 3.8/3.9 and playwright has no chromium for it yet
+# macos-latest (macos-26-arm64) frequently cancels jobs waiting for arm64 capacity; macos-15-intel has a separate 4-core pool
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -34,10 +35,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.10"
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/.venv
+          enable-cache: false
 
       - uses: actions/setup-node@v6
         with:
@@ -76,7 +80,7 @@ jobs:
           npm run build
 
       - name: Install build tools
-        run: pip install hatch
+        run: uv pip install hatch
 
       - name: Build solara
         run: hatch build
@@ -127,10 +131,22 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/.venv
+          cache-local-path: ${{ runner.temp }}/uv-cache
+          cache-dependency-glob: ${{ env.LOCK_FILE_LOCATION }}
+          cache-suffix: code-quality-${{ matrix.python-version }}
+          prune-cache: true
+
+      - name: Cache pre-commit environments
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ matrix.python-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Prepare
         id: prepare
@@ -146,17 +162,14 @@ jobs:
         id: install_no_lock
         run: |
           mkdir -p .ci-package-locks/code-quality
-          pip install pre-commit
-          pip freeze --exclude solara --exclude solara-enterprise > ${{ env.LOCK_FILE_LOCATION }}
+          uv pip install pre-commit
+          uv pip freeze --exclude solara --exclude solara-enterprise > ${{ env.LOCK_FILE_LOCATION }}
           git diff | tee ${{ env.DIFF_FILE_LOCATION }}
           [ -s ${{ env.DIFF_FILE_LOCATION }} ] && echo "HAS_DIFF=true" >> "$GITHUB_OUTPUT" || echo "No dependencies changed"
 
       - name: Install
         if: github.event_name != 'schedule' && steps.prepare.outputs.LOCKS_EXIST == 'true'
-        run: pip install -r ${{ env.LOCK_FILE_LOCATION }}
-
-      - name: Install pre-commit
-        run: pre-commit install
+        run: uv pip install -r ${{ env.LOCK_FILE_LOCATION }}
 
       - name: Run pre-commit
         run: pre-commit run --all-files
@@ -179,194 +192,10 @@ jobs:
           path: ./**/${{ env.LOCK_FILE_LOCATION }}
           include-hidden-files: true
 
-  test-install:
-    needs: [build]
-    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || format('{0}-latest', matrix.os) }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu, macos, windows]
-        python: ["3.8", "3.13"]
-
-    steps:
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python }}
-
-      - uses: actions/checkout@v6
-
-      - uses: actions/download-artifact@v6
-        with:
-          name: solara-builds
-
-      - name: Debug
-        run: ls -R dist
-
-      - name: Install solara-ui
-        run: pip install dist/*.whl
-
-      - name: Test import
-        run: python -c "import solara"
-
-      - name: Make sure pytest runs
-        run: |
-          pip install pytest
-          cd /tmp
-          printf 'import solara\ndef test_dummy(): pass\n' > dummy_test.py
-          # Add -W ignore flags directly to the command line
-          pytest dummy_test.py \
-            -W error \
-            -W "ignore:zmq.eventloop.ioloop is deprecated:DeprecationWarning"
-
-      - name: Install solara-server
-        run: pip install `echo packages/solara-server/dist/*.whl`[starlette]
-
-      - name: Run solara create
-        run: solara create button test.py
-
-      - name: Run solara server
-        run: solara run test.py&
-
-      - name: Wait for Solara server to get online
-        run: |
-          curl --head --retry 35 --retry-connrefused --retry-delay 5 http://localhost:8765
-
-      - name: Install pytest-ipywidgets
-        run: pip install packages/pytest-ipywidgets/dist/*.whl
-
-      - name: Make sure pytest runs
-        run: |
-          # Copy config file again as we are in /tmp
-          cd /tmp
-          # Add -W ignore flags directly to the command line
-          pytest dummy_test.py \
-            -W error \
-            -W "ignore:zmq.eventloop.ioloop is deprecated:DeprecationWarning"
-
-      - name: Install
-        run: pip install packages/solara-enterprise/dist/*.whl
-
-      - name: Test import
-        run: python -c "import solara_enterprise"
-
-      - name: Install solara-meta
-        run: pip install packages/solara-meta/dist/*.whl
-
-
-  pyinstaller-test:
-    needs: [build]
-    timeout-minutes: 15
-    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || format('{0}-latest', matrix.os) }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu, macos, windows]
-        # just 1 version, it's heavy
-        python-version: ["3.10"]
-    env:
-      LOCK_FILE_LOCATION: .ci-package-locks/pyinstaller/os${{ matrix.os }}-python${{ matrix.python-version }}.txt
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - uses: actions/download-artifact@v6
-        with:
-          name: solara-builds
-
-      - name: Link solara app package
-        if: matrix.os != 'windows'
-        run: |
-          cd packages/solara-vuetify-app
-          npm run devlink
-
-      - name: Copy solara app package
-        if: matrix.os == 'windows'
-        run: |
-          cd packages/solara-vuetify-app
-          npm run wincopy
-
-      - name: Prepare
-        id: prepare
-        run: |
-          mkdir test-results
-          if [ -f ${{ env.LOCK_FILE_LOCATION }} ]; then
-            echo "LOCKS_EXIST=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "LOCKS_EXIST=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install without locking versions
-        if: github.event_name == 'schedule' || steps.prepare.outputs.LOCKS_EXIST == 'false'
-        id: install_no_lock
-        run: |
-          mkdir -p .ci-package-locks/pyinstaller
-          command -v uv >/dev/null || pip install uv
-          # pefile >= 2023.2.7 make pyinstaller incredibly slow https://github.com/erocarrera/pefile/issues/420
-          uv pip install --system `echo dist/*.whl`[all] \
-            `echo packages/solara-server/dist/*.whl`[all] \
-            `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
-            "jupyterlab<4" "pydantic<2" "playwright==1.50.0" pyinstaller pefile==2023.2.7
-          pip freeze --exclude solara --exclude solara-ui --exclude solara-server > ${{ env.LOCK_FILE_LOCATION }}
-          git diff --quiet || echo "HAS_DIFF=true" >> "$GITHUB_OUTPUT"
-          git diff | tee ${{ env.DIFF_FILE_LOCATION }}
-          [ -s ${{ env.DIFF_FILE_LOCATION }} ] && echo "HAS_DIFF=true" >> "$GITHUB_OUTPUT" || echo "No dependencies changed"
-
-      - name: Install
-        if: github.event_name != 'schedule' && steps.prepare.outputs.LOCKS_EXIST == 'true'
-        run: |
-          command -v uv >/dev/null || pip install uv
-          uv pip install --system -r ${{ env.LOCK_FILE_LOCATION }} \
-            `echo dist/*.whl`[all] \
-            `echo packages/solara-server/dist/*.whl`[all] \
-            `echo packages/solara-meta/dist/*.whl`[dev,documentation]
-
-      - name: Build standalone executable
-        run: (cd pyinstaller/minimal; pyinstaller ./solara.spec --log-level DEBUG)
-
-      - name: Install playwright
-        # only chromium is used in these tests
-        run: playwright install chromium
-
-      - name: Run solara server (pyinstaller)
-        run: pyinstaller/minimal/dist/solara/solara --port 18765 &
-
-      - name: Wait for Solara server to get online
-        run: |
-          curl --head --retry 35 --retry-connrefused --retry-delay 5 http://localhost:18765
-
-      - name: Test
-        if: github.event_name != 'schedule' || steps.install_no_lock.outputs.HAS_DIFF == 'true'
-        run: pytest tests/pyinstaller --timeout=360 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning
-
-      - name: Upload Test artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results-pyinstaller-os${{ matrix.os }}-python${{ matrix.python-version }}
-          path: |
-            test-results
-            ${{ env.DIFF_FILE_LOCATION }}
-            ./**/${{ env.LOCK_FILE_LOCATION }}
-          include-hidden-files: true
-
-      - name: Upload CI package locks
-        if: steps.install_no_lock.outputs.HAS_DIFF == 'true' || steps.prepare.outputs.LOCKS_EXIST == 'false'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-package-locks-pyinstaller-os${{ matrix.os }}-python${{ matrix.python-version }}
-          path: ./**/${{ env.LOCK_FILE_LOCATION }}
-          include-hidden-files: true
-
   integration-test:
     needs: [build]
-    timeout-minutes: 25
-    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || format('{0}-latest', matrix.os) }}
+    timeout-minutes: 20
+    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -374,6 +203,7 @@ jobs:
         # osx should work fine (and we test that locally often)
         os: [ubuntu, windows]
         ipywidgets_major: ["7", "8"]
+        shard: [1, 2]
         include:
           - ipywidgets_major: "7"
             ipywidgets: "7.7"
@@ -389,28 +219,21 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: ts-graphviz/setup-graphviz@v2
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/.venv
+          cache-local-path: ${{ runner.temp }}/uv-cache
+          cache-dependency-glob: ${{ env.LOCK_FILE_LOCATION }}
+          cache-suffix: integration-${{ matrix.os }}-${{ matrix.python-version }}-ipywidgets${{ matrix.ipywidgets_major }}
+          prune-cache: true
+          save-cache: ${{ matrix.shard == 1 && 'auto' || 'false' }}
 
       - uses: actions/download-artifact@v6
         with:
           name: solara-builds
-
-      - name: Link solara app package
-        if: matrix.os != 'windows'
-        run: |
-          cd packages/solara-vuetify-app
-          npm run devlink
-
-      - name: Copy solara app package
-        if: matrix.os == 'windows'
-        run: |
-          cd packages/solara-vuetify-app
-          npm run wincopy
 
       - name: Prepare
         id: prepare
@@ -427,32 +250,46 @@ jobs:
         id: install_no_lock
         run: |
           mkdir -p .ci-package-locks/integration
-          command -v uv >/dev/null || pip install uv
-          # uv: parallel downloads/installs, much faster than pip (biggest win on windows).
-          # pip freeze still reads the uv-installed packages fine (standard dist-info).
-          uv pip install --system `echo dist/*.whl`[all] \
+          uv pip install `echo dist/*.whl`[all] \
             `echo packages/solara-server/dist/*.whl`[all] \
             `echo packages/pytest-ipywidgets/dist/*.whl`[all,ipywidgets${{ matrix.ipywidgets_major }}] \
             `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
             `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
             "jupyterlab<4" "pydantic<2" "playwright==1.50.0" "ipywidgets~=${{ matrix.ipywidgets }}" \
             pytest-retry pytest-xdist
-          pip freeze --exclude solara --exclude solara-ui --exclude solara-server --exclude pytest-ipywidgets --exclude solara-enterprise > ${{ env.LOCK_FILE_LOCATION }}
+          uv pip freeze --exclude solara --exclude solara-ui --exclude solara-server --exclude pytest-ipywidgets --exclude solara-enterprise > ${{ env.LOCK_FILE_LOCATION }}
           git diff | tee ${{ env.DIFF_FILE_LOCATION }}
           [ -s ${{ env.DIFF_FILE_LOCATION }} ] && echo "HAS_DIFF=true" >> "$GITHUB_OUTPUT" || echo "No dependencies changed"
 
       - name: Install
         if: github.event_name != 'schedule' && steps.prepare.outputs.LOCKS_EXIST == 'true'
         run: |
-          command -v uv >/dev/null || pip install uv
           # pytest-xdist explicitly: existing lock files do not have it until the next lock refresh
-          uv pip install --system -r ${{ env.LOCK_FILE_LOCATION }} \
+          uv pip install -r ${{ env.LOCK_FILE_LOCATION }} \
             `echo dist/*.whl`[all] \
             `echo packages/solara-server/dist/*.whl`[all] \
             `echo packages/pytest-ipywidgets/dist/*.whl`[all,ipywidgets${{ matrix.ipywidgets_major }}] \
             `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
             `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
             pytest-xdist
+
+      - name: Link or copy solara app package
+        run: |
+          python -c '
+          import json, os, pathlib, shutil, sys
+          version = json.loads(pathlib.Path("packages/solara-vuetify-app/package.json").read_text())["version"]
+          src = pathlib.Path("packages/solara-vuetify-app/dist").resolve()
+          dst = pathlib.Path(sys.prefix) / "share" / "solara" / "cdn" / f"@widgetti/solara-vuetify-app@{version}" / "dist"
+          dst.parent.mkdir(parents=True, exist_ok=True)
+          if dst.is_symlink() or dst.is_file():
+              dst.unlink()
+          elif dst.exists():
+              shutil.rmtree(dst)
+          if sys.platform == "win32":
+              shutil.copytree(src, dst)
+          else:
+              os.symlink(src, dst)
+          '
 
       - name: Install playwright
         # only chromium is used in these tests
@@ -465,18 +302,22 @@ jobs:
           AUTH0_PASSWORD: ${{ secrets.AUTH0_PASSWORD }}
           FIEF_USERNAME: maartenbreddels+solara-test@gmail.com
           FIEF_PASSWORD: ${{ secrets.FIEF_PASSWORD }}
+          SOLARA_TEST_SHARD: ${{ matrix.shard }}/2
         # TODO: we used to also run the (cheap) unittests, to get better coverage report, but that gives errors
         # it seems on CI that the default playwright timeout is not (always?) respected, also, if the --timeout argument
         # is shorter than the timeout of playwright, we get no good error message, summary: always keep above 30!
-        # -n 2: keep in sync with the port spacing in tests/integration/conftest.py — more workers
+        # --timeout also covers fixture setup: the first ipywidgets_runner test of a worker starts the jupyter
+        # and voila servers, and each may take up to 120 seconds (SUBPROCESS_SERVER_START_TIMEOUT)
+        # -n 3: keep in sync with the port spacing in tests/integration/conftest.py — more workers
         # would put ports outside the valid auth0 callback range (18765-18770)
-        run: pytest tests/integration -n 2 --timeout=360 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
+        # --dist=loadgroup: no test has a group yet; --max-worker-restart=0 avoids a lost-worker hang
+        run: pytest tests/integration -n 3 --dist=loadgroup --max-worker-restart=0 --timeout=360 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-integration-os${{ matrix.os }}-python${{ matrix.python-version }}-ipywidgets${{ matrix.ipywidgets_major }}
+          name: test-results-integration-os${{ matrix.os }}-python${{ matrix.python-version }}-ipywidgets${{ matrix.ipywidgets_major }}-shard${{ matrix.shard }}
           path: |
             test-results
             ${{ env.DIFF_FILE_LOCATION }}
@@ -484,7 +325,7 @@ jobs:
           include-hidden-files: true
 
       - name: Upload CI package locks
-        if: steps.install_no_lock.outputs.HAS_DIFF == 'true' || steps.prepare.outputs.LOCKS_EXIST == 'false'
+        if: matrix.shard == 1 && (steps.install_no_lock.outputs.HAS_DIFF == 'true' || steps.prepare.outputs.LOCKS_EXIST == 'false')
         uses: actions/upload-artifact@v4
         with:
           name: ci-package-locks-integration-os${{ matrix.os }}-python${{ matrix.python-version }}-ipywidgets${{ matrix.ipywidgets_major }}
@@ -514,19 +355,20 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/.venv
+          cache-local-path: ${{ runner.temp }}/uv-cache
+          cache-dependency-glob: ${{ env.LOCK_FILE_LOCATION }}
+          cache-suffix: integration-vue3-${{ matrix.os }}-ipywidgets${{ matrix.ipywidgets_major }}
+          prune-cache: true
 
       - uses: actions/download-artifact@v6
         with:
           name: solara-builds
-
-      - name: Link solara app package
-        run: |
-          (cd packages/solara-vuetify-app; npm run devlink)
-          (cd packages/solara-vuetify3-app; npm run devlink)
 
       - name: Prepare
         id: prepare
@@ -543,19 +385,18 @@ jobs:
         if: github.event_name == 'schedule' || steps.prepare.outputs.LOCKS_EXIST == 'false'
         run: |
           mkdir -p .ci-package-locks/integration-vue3
-          command -v uv >/dev/null || pip install uv
-          uv pip install --system `echo dist/*.whl`[all] \
+          uv pip install `echo dist/*.whl`[all] \
             `echo packages/solara-server/dist/*.whl`[all] \
             `echo packages/pytest-ipywidgets/dist/*.whl`[all,ipywidgets${{ matrix.ipywidgets_major }}] \
             `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
             `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
             "jupyterlab<4" "playwright==1.50.0" "pydantic<2" "ipywidgets~=${{ matrix.ipywidgets }}" \
             pytest-retry pytest-xdist jupyter_core jupyter-packaging
-          # separate command: --pre should only apply to ipyvue/ipyvuetify
-          pip install --pre "ipyvue>=3.0.0a1" "ipyvuetify>=3.0.0a1"
-          # ipyvue/ipyvuetify are installed separately with --pre; locking their
+          # separate command: --prerelease should only apply to ipyvue/ipyvuetify
+          uv pip install --prerelease=allow "ipyvue>=3.0.0a1" "ipyvuetify>=3.0.0a1"
+          # ipyvue/ipyvuetify are installed separately with --prerelease; locking their
           # alphas here makes the lock unsatisfiable against vaex-jupyter
-          pip freeze --exclude solara --exclude solara-ui --exclude solara-server --exclude pytest-ipywidgets --exclude solara-enterprise \
+          uv pip freeze --exclude solara --exclude solara-ui --exclude solara-server --exclude pytest-ipywidgets --exclude solara-enterprise \
             | grep -vE "^(ipyvue|ipyvuetify)==" > ${{ env.LOCK_FILE_LOCATION }}
           git diff | tee ${{ env.DIFF_FILE_LOCATION }}
           [ -s ${{ env.DIFF_FILE_LOCATION }} ] && echo "HAS_DIFF=true" >> "$GITHUB_OUTPUT" || echo "No dependencies changed"
@@ -563,9 +404,8 @@ jobs:
       - name: Install
         if: github.event_name != 'schedule' && steps.prepare.outputs.LOCKS_EXIST == 'true'
         run: |
-          command -v uv >/dev/null || pip install uv
           # pytest-xdist explicitly: the lock predates it
-          uv pip install --system -r ${{ env.LOCK_FILE_LOCATION }} \
+          uv pip install -r ${{ env.LOCK_FILE_LOCATION }} \
             `echo dist/*.whl`[all] \
             `echo packages/solara-server/dist/*.whl`[all] \
             `echo packages/pytest-ipywidgets/dist/*.whl`[all,ipywidgets${{ matrix.ipywidgets_major }}] \
@@ -575,11 +415,28 @@ jobs:
 
       - name: Install and verify ipyvuetify 3
         run: |
-          pip install --pre "ipyvue>=3.0.0a1" "ipyvuetify>=3.0.0a1"
+          uv pip install --prerelease=allow "ipyvue>=3.0.0a1" "ipyvuetify>=3.0.0a1"
           python -c "import ipyvuetify, solara.util; print('ipyvuetify', ipyvuetify.__version__); assert solara.util.IPYVUETIFY_V3"
 
+      - name: Link solara app packages
+        run: |
+          python -c '
+          import json, os, pathlib, shutil, sys
+          for pkg in ("solara-vuetify-app", "solara-vuetify3-app"):
+              version = json.loads(pathlib.Path(f"packages/{pkg}/package.json").read_text())["version"]
+              src = pathlib.Path(f"packages/{pkg}/dist").resolve()
+              dst = pathlib.Path(sys.prefix) / "share" / "solara" / "cdn" / f"@widgetti/{pkg}@{version}" / "dist"
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              if dst.is_symlink() or dst.is_file():
+                  dst.unlink()
+              elif dst.exists():
+                  shutil.rmtree(dst)
+              os.symlink(src, dst)
+          '
+
       - name: Install playwright
-        run: playwright install
+        # only chromium is used in these tests
+        run: playwright install chromium
 
       - name: test
         if: github.event_name != 'schedule' || steps.install_no_lock.outputs.HAS_DIFF == 'true'
@@ -598,7 +455,8 @@ jobs:
         # 'select two dates' label there), the reconnect dialog, the auth0 login
         # flow and ipyreact module hot reload (fixed in ipyvue, drop this one
         # once that ships). Shrink this list, do not grow it.
-        run: pytest tests/integration -n 2 --deselect tests/integration/api_test.py::test_api_file_browser --deselect tests/integration/api_test.py::test_api_style --deselect tests/integration/api_test.py::test_api_cross_filter_select --deselect tests/integration/api_test.py::test_dataframe --deselect tests/integration/router_test.py::test_docs_basics --deselect tests/integration/server_test.py::test_docs_routes --deselect tests/integration/input_date_test.py::test_input_date_range --deselect tests/integration/reconnect_test.py::test_reconnect_fail --deselect tests/integration/enterprise/oauth_test.py::test_oauth_from_app_auth0 --deselect tests/integration/esm_test.py::test_ipyreact_module_hot_reload --timeout=360 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
+        # --dist=loadgroup: no test has a group yet; --max-worker-restart=0 avoids a lost-worker hang
+        run: pytest tests/integration -n 3 --dist=loadgroup --max-worker-restart=0 --deselect tests/integration/api_test.py::test_api_file_browser --deselect tests/integration/api_test.py::test_api_style --deselect tests/integration/api_test.py::test_api_cross_filter_select --deselect tests/integration/api_test.py::test_dataframe --deselect tests/integration/router_test.py::test_docs_basics --deselect tests/integration/server_test.py::test_docs_routes --deselect tests/integration/input_date_test.py::test_input_date_range --deselect tests/integration/reconnect_test.py::test_reconnect_fail --deselect tests/integration/enterprise/oauth_test.py::test_oauth_from_app_auth0 --deselect tests/integration/esm_test.py::test_ipyreact_module_hot_reload --timeout=360 --durations=40 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning --retries 3
 
       - name: Upload Test artifacts
         if: always()
@@ -619,27 +477,33 @@ jobs:
           path: ./**/${{ env.LOCK_FILE_LOCATION }}
           include-hidden-files: true
 
-  unit-test:
+  pyinstaller-test:
     needs: [build]
-    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || format('{0}-latest', matrix.os) }}
     timeout-minutes: 15
+    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15-intel' || 'windows-latest') }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu, macos, windows]
-        python: [3.8, 3.12]
-        ipywidgets: ["7.7", "8.0"]
+        # just 1 version, it's heavy
+        python-version: ["3.10"]
     env:
-      LOCK_FILE_LOCATION: .ci-package-locks/unit/os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets${{ matrix.ipywidgets }}.txt
-      DIFF_FILE_LOCATION: diff-unit-os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets${{ matrix.ipywidgets }}.txt
+      LOCK_FILE_LOCATION: .ci-package-locks/pyinstaller/os${{ matrix.os }}-python${{ matrix.python-version }}.txt
+      DIFF_FILE_LOCATION: diff-pyinstaller-os${{ matrix.os }}-python${{ matrix.python-version }}.txt
 
     steps:
       - uses: actions/checkout@v6
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: ${{ matrix.python }}
+          python-version: ${{ matrix.python-version }}
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/.venv
+          cache-local-path: ${{ runner.temp }}/uv-cache
+          cache-dependency-glob: ${{ env.LOCK_FILE_LOCATION }}
+          cache-suffix: pyinstaller-${{ matrix.os }}-${{ matrix.python-version }}
+          prune-cache: true
 
       - uses: actions/download-artifact@v6
         with:
@@ -648,6 +512,7 @@ jobs:
       - name: Prepare
         id: prepare
         run: |
+          mkdir test-results
           if [ -f ${{ env.LOCK_FILE_LOCATION }} ]; then
             echo "LOCKS_EXIST=true" >> "$GITHUB_OUTPUT"
           else
@@ -655,67 +520,82 @@ jobs:
           fi
 
       - name: Install without locking versions
-        id: install_no_lock
         if: github.event_name == 'schedule' || steps.prepare.outputs.LOCKS_EXIST == 'false'
+        id: install_no_lock
         run: |
-          mkdir -p .ci-package-locks/unit
-          command -v uv >/dev/null || pip install uv
-          # uv: parallel downloads/installs, much faster than pip (biggest win on windows).
-          # pip freeze still reads the uv-installed packages fine (standard dist-info).
-          # no jupyterlab and no pytest-ipywidgets extras: the unit tests never start
-          # voila/jupyter servers (integration does), and the jupyterlab<4 chain pins old
-          # native packages (y-py, pywinpty) that lack wheels on some windows pythons.
-          # --only-binary pywinpty: ipywidgets 7 still pulls it in via notebook, and its
-          # latest sdist neither parses nor builds on python 3.8 - resolve to a wheel instead
-          uv pip install --system --only-binary pywinpty `echo dist/*.whl`[all] \
+          mkdir -p .ci-package-locks/pyinstaller
+          # pefile >= 2023.2.7 make pyinstaller incredibly slow https://github.com/erocarrera/pefile/issues/420
+          uv pip install `echo dist/*.whl`[all] \
             `echo packages/solara-server/dist/*.whl`[all] \
-            `echo packages/pytest-ipywidgets/dist/*.whl` \
             `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
-            `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
-            diskcache redis "ipywidgets~=${{ matrix.ipywidgets }}"
-          pip freeze --exclude solara --exclude solara-ui --exclude solara-server --exclude pytest-ipywidgets --exclude solara-enterprise > ${{ env.LOCK_FILE_LOCATION }}
+            "jupyterlab<4" "pydantic<2" "playwright==1.50.0" pyinstaller pefile==2023.2.7
+          uv pip freeze --exclude solara --exclude solara-ui --exclude solara-server > ${{ env.LOCK_FILE_LOCATION }}
+          git diff --quiet || echo "HAS_DIFF=true" >> "$GITHUB_OUTPUT"
           git diff | tee ${{ env.DIFF_FILE_LOCATION }}
           [ -s ${{ env.DIFF_FILE_LOCATION }} ] && echo "HAS_DIFF=true" >> "$GITHUB_OUTPUT" || echo "No dependencies changed"
 
       - name: Install
         if: github.event_name != 'schedule' && steps.prepare.outputs.LOCKS_EXIST == 'true'
         run: |
-          command -v uv >/dev/null || pip install uv
-          uv pip install --system --only-binary pywinpty -r ${{ env.LOCK_FILE_LOCATION }} \
+          uv pip install -r ${{ env.LOCK_FILE_LOCATION }} \
             `echo dist/*.whl`[all] \
             `echo packages/solara-server/dist/*.whl`[all] \
-            `echo packages/pytest-ipywidgets/dist/*.whl` \
-            `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
-            `echo packages/solara-enterprise/dist/*.whl`[ssg,auth]
+            `echo packages/solara-meta/dist/*.whl`[dev,documentation]
 
-      - name: Start Redis
-        if: ( github.event_name != 'schedule' || steps.install_no_lock.outputs.HAS_DIFF == 'true' ) && matrix.os != 'windows'
-        uses: shogo82148/actions-setup-redis@v1.51.0
-
-      - name: Run unit tests
-        if: github.event_name != 'schedule' || steps.install_no_lock.outputs.HAS_DIFF == 'true'
+      - name: Build standalone executable
         run: |
-          # otherwise Python's inspect cannot find the source code
-          mv solara _solara
-          pytest tests/unit --doctest-modules --timeout=60 --session-timeout=600 -v
+          set -euo pipefail
+          # Build in a clean runtime-only venv constrained by the lockfile so PyInstaller bundles
+          # Solara and its runtime dependencies instead of dev/documentation tools (pytest,
+          # playwright, jupyterlab, vaex, matplotlib, etc.).
+          build_venv="$RUNNER_TEMP/pyinstaller-build-venv"
+          uv venv --python "${{ matrix.python-version }}" "$build_venv"
+          uv pip install --python "$build_venv" -c ${{ env.LOCK_FILE_LOCATION }} \
+            `echo dist/*.whl`[all] \
+            `echo packages/solara-server/dist/*.whl`[all] \
+            `echo packages/solara-meta/dist/*.whl` \
+            pyinstaller pefile==2023.2.7
+          bin_dir="$build_venv/bin"
+          [ -d "$build_venv/Scripts" ] && bin_dir="$build_venv/Scripts"
+          "$bin_dir/python" -c '
+          import json, os, pathlib, shutil, sys
+          version = json.loads(pathlib.Path("packages/solara-vuetify-app/package.json").read_text())["version"]
+          src = pathlib.Path("packages/solara-vuetify-app/dist").resolve()
+          dst = pathlib.Path(sys.prefix) / "share" / "solara" / "cdn" / f"@widgetti/solara-vuetify-app@{version}" / "dist"
+          dst.parent.mkdir(parents=True, exist_ok=True)
+          if dst.is_symlink() or dst.is_file():
+              dst.unlink()
+          elif dst.exists():
+              shutil.rmtree(dst)
+          if sys.platform == "win32":
+              shutil.copytree(src, dst)
+          else:
+              os.symlink(src, dst)
+          '
+          (cd pyinstaller/minimal && "$bin_dir/pyinstaller" ./solara.spec --log-level INFO)
 
-      - name: Run unit tests as if we are running solara 2.0
-        env:
-          SOLARA_ALLOW_REACTIVE_BOOLEAN: 0
-          SOLARA_DEFAULT_CONTAINER: "Fragment"
-          SOLARA_STORAGE_MUTATION_DETECTION: 1
-        if: github.event_name != 'schedule' || steps.install_no_lock.outputs.HAS_DIFF == 'true'
+      - name: Install playwright
+        # only chromium is used in these tests
+        run: playwright install chromium
+
+      - name: Run solara server (pyinstaller)
+        run: pyinstaller/minimal/dist/solara/solara --port 18765 &
+
+      - name: Wait for Solara server to get online
         run: |
-          # otherwise Python's inspect cannot find the source code
-          mv solara _solara
-          pytest tests/unit --doctest-modules --timeout=60 --session-timeout=600 -v
+          curl --head --retry 35 --retry-connrefused --retry-delay 5 http://localhost:18765
 
-      - name: upload test artifacts
-        if: github.event_name == 'schedule' || steps.prepare.outputs.LOCKS_EXIST == 'false'
+      - name: Test
+        if: github.event_name != 'schedule' || steps.install_no_lock.outputs.HAS_DIFF == 'true'
+        run: pytest tests/pyinstaller --timeout=120 --video=retain-on-failure --output=test-results -vv -s --log-cli-level=warning
+
+      - name: Upload Test artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-unit-os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets${{ matrix.ipywidgets }}
+          name: test-results-pyinstaller-os${{ matrix.os }}-python${{ matrix.python-version }}
           path: |
+            test-results
             ${{ env.DIFF_FILE_LOCATION }}
             ./**/${{ env.LOCK_FILE_LOCATION }}
           include-hidden-files: true
@@ -724,9 +604,91 @@ jobs:
         if: steps.install_no_lock.outputs.HAS_DIFF == 'true' || steps.prepare.outputs.LOCKS_EXIST == 'false'
         uses: actions/upload-artifact@v4
         with:
-          name: ci-package-locks-unit-os${{ matrix.os }}-python${{ matrix.python }}-ipywidgets${{ matrix.ipywidgets }}
+          name: ci-package-locks-pyinstaller-os${{ matrix.os }}-python${{ matrix.python-version }}
           path: ./**/${{ env.LOCK_FILE_LOCATION }}
           include-hidden-files: true
+
+  test-install:
+    needs: [build]
+    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15-intel' || 'windows-latest') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu, macos, windows]
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: solara-builds
+
+      - name: Debug
+        run: ls -R dist
+
+      - name: Test pip install on Python 3.8 and 3.13
+        run: |
+          set -euo pipefail
+          test_python() {
+            local py="$1"
+            local port="$2"
+            local venv="$RUNNER_TEMP/test-install-$py"
+            echo "::group::test-install Python $py"
+            uv venv --seed --python "$py" "$venv"
+            local bin_dir="$venv/bin"
+            [ -d "$venv/Scripts" ] && bin_dir="$venv/Scripts"
+            local py_bin="$bin_dir/python"
+            local pip_bin="$bin_dir/pip"
+            local pytest_bin="$bin_dir/pytest"
+            local solara_bin="$bin_dir/solara"
+
+            "$pip_bin" install dist/*.whl
+            "$py_bin" -c "import solara"
+
+            "$pip_bin" install pytest
+            local tmp_dir="$RUNNER_TEMP/dummy-$py"
+            mkdir -p "$tmp_dir"
+            printf 'import solara\ndef test_dummy(): pass\n' > "$tmp_dir/dummy_test.py"
+            (
+              cd "$tmp_dir"
+              "$pytest_bin" dummy_test.py \
+                -W error \
+                -W "ignore:zmq.eventloop.ioloop is deprecated:DeprecationWarning"
+            )
+
+            "$pip_bin" install `echo packages/solara-server/dist/*.whl`[starlette]
+            "$solara_bin" create button "test_${py}.py"
+            "$solara_bin" run --port "$port" --no-open "test_${py}.py" > "$RUNNER_TEMP/solara-${py}.log" 2>&1 < /dev/null &
+            local server_pid=$!
+            if ! curl --head --retry 35 --retry-connrefused --retry-delay 5 "http://localhost:$port"; then
+              cat "$RUNNER_TEMP/solara-${py}.log"
+              kill "$server_pid" 2>/dev/null || true
+              return 1
+            fi
+            kill "$server_pid" 2>/dev/null || true
+
+            "$pip_bin" install packages/pytest-ipywidgets/dist/*.whl
+            (
+              cd "$tmp_dir"
+              "$pytest_bin" dummy_test.py \
+                -W error \
+                -W "ignore:zmq.eventloop.ioloop is deprecated:DeprecationWarning"
+            )
+
+            "$pip_bin" install packages/solara-enterprise/dist/*.whl
+            "$py_bin" -c "import solara_enterprise"
+
+            "$pip_bin" install packages/solara-meta/dist/*.whl
+            rm -f "test_${py}.py"
+            echo "::endgroup::"
+          }
+          test_python "3.8" "8765"
+          test_python "3.13" "8766"
 
   unit-test-vue3:
     needs: [build]
@@ -736,10 +698,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.11"
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/.venv
+          cache-local-path: ${{ runner.temp }}/uv-cache
+          cache-suffix: unit-vue3
+          prune-cache: true
 
       - uses: actions/download-artifact@v6
         with:
@@ -747,15 +714,14 @@ jobs:
 
       - name: Install
         run: |
-          command -v uv >/dev/null || pip install uv
-          uv pip install --system `echo dist/*.whl`[all] \
+          uv pip install `echo dist/*.whl`[all] \
             `echo packages/solara-server/dist/*.whl`[all] \
             `echo packages/pytest-ipywidgets/dist/*.whl` \
             `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
             `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
             diskcache redis "ipywidgets~=8.0"
           # ipyvuetify 3 is prerelease only, so it needs an explicit specifier
-          uv pip install --system --prerelease=allow "ipyvuetify>=3.0.0a1" "ipyvue>=3.0.0a1"
+          uv pip install --prerelease=allow "ipyvuetify>=3.0.0a1" "ipyvue>=3.0.0a1"
           python -c "import ipyvuetify, ipyvue; print('ipyvuetify', ipyvuetify.__version__, 'ipyvue', ipyvue.__version__)"
           python -c "from solara.util import IPYVUETIFY_V3; assert IPYVUETIFY_V3, 'expected ipyvuetify 3'"
 
@@ -769,6 +735,179 @@ jobs:
           # smaller scope than the ipyvuetify 1 matrix on purpose: no doctests and
           # no solara 2.0 mode yet, those can be added once this stays green
           pytest tests/unit --timeout=60 --session-timeout=600 -v
+
+  unit-test:
+    name: unit-test (${{ matrix.cache_id }})
+    needs: [build]
+    runs-on: ${{ matrix.os == 'ubuntu' && 'ubuntu-24.04' || (matrix.os == 'macos' && 'macos-15-intel' || 'windows-latest') }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu
+            pythons: "3.8 3.12"
+            uv_python: ""
+            cache_id: "ubuntu"
+            lock_glob: "osubuntu-*.txt"
+          - os: macos
+            pythons: "3.8"
+            uv_python: "3.8"
+            cache_id: "macos-3.8"
+            lock_glob: "osmacos-python3.8-ipywidgets*.txt"
+          - os: macos
+            pythons: "3.12"
+            uv_python: "3.12"
+            cache_id: "macos-3.12"
+            lock_glob: "osmacos-python3.12-ipywidgets*.txt"
+          - os: windows
+            pythons: "3.8"
+            uv_python: "3.8"
+            cache_id: "windows-3.8"
+            lock_glob: "oswindows-python3.8-ipywidgets*.txt"
+          - os: windows
+            pythons: "3.12"
+            uv_python: "3.12"
+            cache_id: "windows-3.12"
+            lock_glob: "oswindows-python3.12-ipywidgets*.txt"
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.uv_python }}
+          cache-local-path: ${{ runner.temp }}/uv-cache
+          cache-dependency-glob: ".ci-package-locks/unit/${{ matrix.lock_glob }}"
+          cache-suffix: unit-${{ matrix.cache_id }}
+          prune-cache: true
+
+      - uses: actions/download-artifact@v6
+        with:
+          name: solara-builds
+
+      - name: Install environments
+        id: install
+        run: |
+          set -euo pipefail
+          mkdir -p .ci-package-locks/unit
+          any_diff=false
+          any_missing=false
+          extra_pkgs=""
+          if [ "${{ matrix.os }}" != "windows" ]; then
+            # Run unit tests across all runner cores on Linux/macOS; Windows stays sequential
+            # because tests/unit/conftest.py uses os._exit on Windows CI.
+            extra_pkgs="pytest-xdist"
+          fi
+          run_list=""
+          for py in ${{ matrix.pythons }}; do
+            for iw in 7.7 8.0; do
+              lock=".ci-package-locks/unit/os${{ matrix.os }}-python${py}-ipywidgets${iw}.txt"
+              diff_file="diff-unit-os${{ matrix.os }}-python${py}-ipywidgets${iw}.txt"
+              venv="$RUNNER_TEMP/venv-${py}-${iw}"
+              echo "::group::Install Python $py / ipywidgets $iw"
+              uv venv --python "$py" "$venv"
+              lock_missing=false
+              [ -f "$lock" ] || lock_missing=true
+              if [ "${{ github.event_name }}" = "schedule" ] || [ "$lock_missing" = "true" ]; then
+                [ "$lock_missing" = "true" ] && any_missing=true
+                # no jupyterlab and no pytest-ipywidgets extras: the unit tests never start
+                # voila/jupyter servers (integration does), and the jupyterlab<4 chain pins old
+                # native packages (y-py, pywinpty) that lack wheels on some windows pythons.
+                # --only-binary pywinpty: ipywidgets 7 still pulls it in via notebook, and its
+                # latest sdist neither parses nor builds on python 3.8 - resolve to a wheel instead
+                uv pip install --python "$venv" --only-binary pywinpty `echo dist/*.whl`[all] \
+                  `echo packages/solara-server/dist/*.whl`[all] \
+                  `echo packages/pytest-ipywidgets/dist/*.whl` \
+                  `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
+                  `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
+                  diskcache redis "ipywidgets~=${iw}"
+                uv pip freeze --python "$venv" --exclude solara --exclude solara-ui --exclude solara-server --exclude pytest-ipywidgets --exclude solara-enterprise > "$lock"
+                if [ -n "$extra_pkgs" ]; then
+                  uv pip install --python "$venv" $extra_pkgs
+                fi
+                git diff -- "$lock" | tee "$diff_file"
+                [ -s "$diff_file" ] && any_diff=true
+                # a scheduled run only tests an environment whose dependencies changed. A new lock
+                # file is untracked, so git diff shows nothing for it: always test that one
+                if [ -s "$diff_file" ] || [ "$lock_missing" = "true" ] || [ "${{ github.event_name }}" != "schedule" ]; then
+                  run_list="$run_list ${py}:${iw}"
+                else
+                  echo "No dependencies changed for Python $py / ipywidgets $iw"
+                fi
+              else
+                uv pip install --python "$venv" --only-binary pywinpty -r "$lock" \
+                  `echo dist/*.whl`[all] \
+                  `echo packages/solara-server/dist/*.whl`[all] \
+                  `echo packages/pytest-ipywidgets/dist/*.whl` \
+                  `echo packages/solara-meta/dist/*.whl`[dev,documentation] \
+                  `echo packages/solara-enterprise/dist/*.whl`[ssg,auth] \
+                  $extra_pkgs
+                run_list="$run_list ${py}:${iw}"
+              fi
+              echo "::endgroup::"
+            done
+          done
+          echo "HAS_DIFF=$any_diff" >> "$GITHUB_OUTPUT"
+          echo "LOCKS_MISSING=$any_missing" >> "$GITHUB_OUTPUT"
+          echo "RUN_LIST=${run_list# }" >> "$GITHUB_OUTPUT"
+
+      - name: Start Redis
+        if: steps.install.outputs.RUN_LIST != '' && matrix.os != 'windows'
+        uses: shogo82148/actions-setup-redis@v1.51.0
+
+      - name: Run unit tests
+        if: steps.install.outputs.RUN_LIST != ''
+        run: |
+          set -euo pipefail
+          # otherwise Python's inspect cannot find the source code
+          mv solara _solara
+          xdist_args=""
+          if [ "${{ matrix.os }}" != "windows" ]; then
+            # 2 workers leaves CPU headroom on 4-core runners so timing-sensitive unit tests do not stall
+            xdist_args="-n 2"
+          fi
+          # run every environment, also after a failure, so that one run shows all failures
+          failed=""
+          for pair in ${{ steps.install.outputs.RUN_LIST }}; do
+            py="${pair%%:*}"
+            iw="${pair##*:}"
+            venv="$RUNNER_TEMP/venv-${py}-${iw}"
+            bin_dir="$venv/bin"
+            [ -d "$venv/Scripts" ] && bin_dir="$venv/Scripts"
+            echo "::group::Unit tests Python $py / ipywidgets $iw"
+            "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v || failed="$failed ${pair}"
+            echo "::endgroup::"
+            echo "::group::Unit tests Python $py / ipywidgets $iw (Solara 2.0)"
+            SOLARA_ALLOW_REACTIVE_BOOLEAN=0 \
+            SOLARA_DEFAULT_CONTAINER="Fragment" \
+            SOLARA_STORAGE_MUTATION_DETECTION=1 \
+              "$bin_dir/pytest" tests/unit --doctest-modules $xdist_args --timeout=60 --session-timeout=600 -v || failed="$failed ${pair}(solara-2.0)"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::Unit tests failed for:$failed"
+            exit 1
+          fi
+
+      - name: upload test artifacts
+        if: github.event_name == 'schedule' || steps.install.outputs.LOCKS_MISSING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-unit-${{ matrix.cache_id }}
+          path: |
+            diff-unit-${{ matrix.lock_glob }}
+            ./**/.ci-package-locks/unit/${{ matrix.lock_glob }}
+          include-hidden-files: true
+
+      - name: Upload CI package locks
+        if: steps.install.outputs.HAS_DIFF == 'true' || steps.install.outputs.LOCKS_MISSING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-package-locks-unit-${{ matrix.cache_id }}
+          path: ./**/.ci-package-locks/unit/${{ matrix.lock_glob }}
+          include-hidden-files: true
 
   update-ci-package-locks:
     needs:

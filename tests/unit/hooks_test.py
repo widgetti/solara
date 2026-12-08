@@ -1,5 +1,6 @@
 import http.server
 import json
+import socketserver
 import threading
 import time
 from pathlib import Path
@@ -42,7 +43,15 @@ def local_server_url():
         def log_message(self, format, *args):
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class _LocalThreadingHTTPServer(http.server.ThreadingHTTPServer):
+        def server_bind(self):
+            # HTTPServer.server_bind calls socket.getfqdn(host), which stalls ~35s on
+            # macOS CI runners waiting for reverse DNS on 127.0.0.1.
+            socketserver.TCPServer.server_bind(self)
+            self.server_name = str(self.server_address[0])
+            self.server_port = self.server_address[1]
+
+    server = _LocalThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

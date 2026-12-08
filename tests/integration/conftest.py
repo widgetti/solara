@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import sys
 import threading
 import traceback
@@ -113,9 +114,51 @@ def pytest_runtest_call(item):
 
 worker = os.environ.get("PYTEST_XDIST_WORKER", "gw0")
 # each xdist worker runs its own flask and starlette server (see solara_server below), so workers
-# need to be at least 2 ports apart. Ports up to 18770 are a valid callback for auth0, which keeps
-# all ports valid with 2 workers.
-TEST_PORT = int(os.environ.get("PORT", "18765")) + int(worker[2:]) * 3
+# need 2 ports each. Ports 18765-18770 are valid callbacks for auth0, which keeps all ports valid
+# with up to 3 workers (gw0: 18765-18766, gw1: 18767-18768, gw2: 18769-18770).
+TEST_PORT = int(os.environ.get("PORT", "18765")) + int(worker[2:]) * 2
+
+
+def pytest_collection_modifyitems(config, items):
+    shard_spec = os.environ.get("SOLARA_TEST_SHARD", "").strip()
+    if not shard_spec:
+        return
+    index_str, total_str = shard_spec.split("/", 1)
+    shard_index = int(index_str) - 1
+    shard_total = int(total_str)
+    if not (0 <= shard_index < shard_total):
+        raise ValueError(f"SOLARA_TEST_SHARD must be 1..{shard_total}/{shard_total}, got {shard_spec!r}")
+
+    # Assign each ipywidgets_runner type to a single shard so neither shard pays startup costs
+    # for all four subprocess runners, and split paired flask/starlette tests across shards.
+    # Pair jupyter_lab with voila (shard 1) and jupyter_notebook with solara (shard 2) to keep
+    # the two heavier Jupyter servers on opposite shards.
+    runner_order = ["jupyter_lab", "jupyter_notebook", "voila", "solara"]
+    keep_indices: Set[int] = set()
+    groups: Dict[str, List[int]] = {}
+    for idx, item in enumerate(items):
+        callspec = getattr(item, "callspec", None)
+        if callspec and "ipywidgets_runner" in callspec.params:
+            runner = callspec.params["ipywidgets_runner"]
+            r_idx = runner_order.index(runner) if runner in runner_order else sum(ord(c) for c in runner)
+            if r_idx % shard_total == shard_index:
+                keep_indices.add(idx)
+        else:
+            base = re.sub(r"\[(flask|starlette)(?=[-\]])", "[SERVER", item.nodeid)
+            groups.setdefault(base, []).append(idx)
+
+    for group_idx, member_indices in enumerate(groups.values()):
+        for member_pos, idx in enumerate(member_indices):
+            if (group_idx + member_pos) % shard_total == shard_index:
+                keep_indices.add(idx)
+
+    selected = [item for idx, item in enumerate(items) if idx in keep_indices]
+    deselected = [item for idx, item in enumerate(items) if idx not in keep_indices]
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+        items[:] = selected
+
+
 SERVER = os.environ.get("SOLARA_SERVER")
 if SERVER:
     SERVERS = [SERVER]
