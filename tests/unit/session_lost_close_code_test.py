@@ -1,3 +1,4 @@
+import logging
 import time
 
 import pytest
@@ -52,3 +53,19 @@ def test_reconnect_with_other_session_cookie_closes_with_session_lost_code(clien
             assert exc_info.value.reason == "session id mismatch"
         # the kernel still belongs to the first session
         assert kernel_context.contexts[KERNEL_ID].session_id == "session-a"
+
+
+@pytest.mark.parametrize("query", ["", "?session_id=", "?other=1"])
+def test_connect_without_session_id_is_refused(client, no_kernel_context, caplog, query):
+    # the jupyter client always sends session_id, but a proxy can drop the query string
+    with caplog.at_level(logging.WARNING, logger="solara.server.fastapi"):
+        with pytest.raises(WebSocketDisconnect) as exc_info:
+            with client.websocket_connect(
+                f"/jupyter/api/kernels/{KERNEL_ID}/channels{query}",
+                headers={"cookie": "solara-session-id=session-a"},
+            ):
+                pass
+    assert exc_info.value.code == 1000
+    messages = [record.getMessage() for record in caplog.records if record.name == "solara.server.fastapi"]
+    assert messages == ["refused kernel websocket without a session_id query parameter"]
+    assert KERNEL_ID not in kernel_context.contexts

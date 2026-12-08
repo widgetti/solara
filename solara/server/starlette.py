@@ -396,9 +396,12 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
         session_id = "session-id-cookie-unavailable:" + str(uuid4())
     # we use the jupyter session_id query parameter as the key/id
     # for a page scope.
-    page_id = ws.query_params["session_id"]
+    page_id = ws.query_params.get("session_id")
     if not page_id:
-        logger.error("no page_id")
+        # the jupyter client always sends it, so this is not a Solara page (e.g. a proxy that drops the query string)
+        logger.warning("refused kernel websocket without a session_id query parameter")
+        await ws.close()
+        return
     kernel_id = ws.path_params["kernel_id"]
     if not kernel_id:
         logger.error("no kernel_id")
