@@ -34,3 +34,35 @@ def test_server_flask_serves_on_ipv4_when_the_ipv6_port_is_taken():
         server.stop_serving()
         blocker.close()
     assert server.stopped.wait(10)
+
+
+def test_server_flask_does_not_call_getfqdn_on_bind(monkeypatch):
+    import solara.server.flask
+
+    calls = []
+
+    def fake_getfqdn(name=""):
+        calls.append(name)
+        return name or "localhost"
+
+    monkeypatch.setattr(socket, "getfqdn", fake_getfqdn)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    app = flask.Flask(__name__)
+
+    @app.route("/")
+    def index():
+        return "ok"
+
+    server = solara.server.flask.ServerFlask(port=port, flask_app=app)
+    try:
+        server.serve_threaded()
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=10) as response:
+            assert response.read() == b"ok"
+    finally:
+        server.stop_serving()
+    assert server.stopped.wait(10)
+    assert calls == []

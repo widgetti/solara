@@ -3,6 +3,7 @@ import logging
 import mimetypes
 import os
 import socket
+import socketserver
 import threading
 from http.server import HTTPServer
 from pathlib import Path
@@ -110,16 +111,29 @@ class ServerFlask(ServerBase):
             extra.shutdown()
 
     def serve(self):
-        from werkzeug.serving import make_server
+        from werkzeug.serving import ThreadedWSGIServer
+
+        class _LoopbackSafeWSGIServer(ThreadedWSGIServer):
+            def server_bind(self):
+                # Skip HTTPServer.server_bind's socket.getfqdn(host) reverse DNS lookup,
+                # which stalls ~35s per bind on macOS for loopback addresses.
+                socketserver.TCPServer.server_bind(self)
+                if isinstance(self.server_address, tuple):
+                    host, port = self.server_address[:2]
+                    self.server_name = str(host)
+                    self.server_port = port
+                else:
+                    self.server_name = str(self.server_address)
+                    self.server_port = 0
 
         extra_threads: List[threading.Thread] = []
         if self.host == "localhost":
             # Match ServerStarlette (uvicorn): bind both IPv4 and IPv6 loopback.
             # On Windows, "localhost" resolves to ::1 first, so an IPv4-only Flask
             # server stalls every new client connection for ~2s waiting for ::1 to fail.
-            self.server = make_server("127.0.0.1", self.port, self.app, threaded=True)  # type: ignore
+            self.server = _LoopbackSafeWSGIServer("127.0.0.1", self.port, self.app)
             try:
-                ipv6_server = make_server("::1", self.port, self.app, threaded=True)  # type: ignore
+                ipv6_server = _LoopbackSafeWSGIServer("::1", self.port, self.app)
             except (OSError, SystemExit):
                 # no IPv6 loopback, or the port is taken there: we still serve on IPv4.
                 # werkzeug turns a failed bind into SystemExit
@@ -136,7 +150,7 @@ class ServerFlask(ServerBase):
                 thread.start()
                 extra_threads.append(thread)
         else:
-            self.server = make_server(self.host, self.port, self.app, threaded=True)  # type: ignore
+            self.server = _LoopbackSafeWSGIServer(self.host, self.port, self.app)
 
         assert isinstance(self.server, HTTPServer)
         self.started.set()
