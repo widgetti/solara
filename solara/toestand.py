@@ -50,6 +50,8 @@ logger = logging.getLogger("solara.toestand")
 
 _DEBUG = False
 _MISSING = object()
+_LAZY_REACTIVE_USED: Any = object()
+_LAZY_RUN_SET: Any = object()
 _NULL_CONTEXT = nullcontext()
 _orig_using_solara_server = _using_solara_server
 _kernel_context_mod: Any = None
@@ -98,7 +100,7 @@ def _increment_counter(x: int) -> int:
 
 
 class ThreadLocal(threading.local):
-    reactive_used: Optional[Set["ValueBase"]] = None
+    _reactive_used: Any = None
     reactive_watch: Optional[Callable[["ValueBase"], None]] = None
     # True while solara-internal machinery subscribes: those owners guarantee cleanup,
     # so the subscription-leak warning must not fire for them
@@ -109,13 +111,30 @@ class ThreadLocal(threading.local):
         # (prev_reactive_used, prev_reactive_watch, manager, run_set, run_seq)
         self.auto_subscribe_stack: List[
             Tuple[
-                Optional[Set["ValueBase"]],
+                Any,
                 Optional[Callable[["ValueBase"], None]],
                 "AutoSubscribeContextManagerBase",
                 Set["ValueBase"],
                 int,
             ]
         ] = []
+
+    @property
+    def reactive_used(self) -> Optional[Set["ValueBase"]]:
+        val = self._reactive_used
+        if val is _LAZY_REACTIVE_USED:
+            val = set()
+            self._reactive_used = val
+            stack = self.auto_subscribe_stack
+            if stack:
+                mgr = stack[-1][2]
+                if not mgr._closed:
+                    mgr.reactive_used = val
+        return val
+
+    @reactive_used.setter
+    def reactive_used(self, value: Optional[Set["ValueBase"]]) -> None:
+        self._reactive_used = value
 
 
 thread_local = ThreadLocal()
@@ -445,9 +464,9 @@ class ValueBase(Generic[T]):
             # Context.__exit__) must not register their reads on the caller's
             # reactive_watch or reactive_used. Any nested Computed or component
             # render entered inside a listener installs and restores its own.
-            prev_reactive_used = thread_local.reactive_used
+            prev_reactive_used = thread_local._reactive_used
             prev_reactive_watch = thread_local.reactive_watch
-            thread_local.reactive_used = None
+            thread_local._reactive_used = None
             thread_local.reactive_watch = None
             try:
                 for context in contexts:
@@ -459,7 +478,7 @@ class ValueBase(Generic[T]):
                             if listener_context == context:
                                 listener2(new, old)
             finally:
-                thread_local.reactive_used = prev_reactive_used
+                thread_local._reactive_used = prev_reactive_used
                 thread_local.reactive_watch = prev_reactive_watch
 
     def update(self, _f=None, **kwargs):
@@ -939,8 +958,11 @@ class Reactive(ValueBase[S]):
     def get(self, add_watch=None) -> S:
         if add_watch is not None:
             warnings.warn("add_watch is deprecated, use .peek()", DeprecationWarning)
-        if thread_local.reactive_used is not None:
-            thread_local.reactive_used.add(self)
+        ru = thread_local._reactive_used
+        if ru is not None:
+            if ru is _LAZY_REACTIVE_USED:
+                ru = thread_local.reactive_used
+            ru.add(self)
         if thread_local.reactive_watch is not None:
             thread_local.reactive_watch(self)
         # peek to avoid parents also adding themselves to the reactive_used set
@@ -1212,8 +1234,11 @@ class ReactiveField(Reactive[T]):
     def get(self, add_watch=None) -> T:
         if add_watch is not None:
             warnings.warn("add_watch is deprecated, use .peek()", DeprecationWarning)
-        if thread_local.reactive_used is not None:
-            thread_local.reactive_used.add(self)
+        ru = thread_local._reactive_used
+        if ru is not None:
+            if ru is _LAZY_REACTIVE_USED:
+                ru = thread_local.reactive_used
+            ru.add(self)
         if thread_local.reactive_watch is not None:
             thread_local.reactive_watch(self)
         # peek to avoid parents also adding themselves to the reactive_used set
@@ -1412,14 +1437,14 @@ class AutoSubscribeContextManagerBase:
             if not self._closed:
                 self._runs[id(run_set)] = run_set
                 self.reactive_used = reactive_used
-        thread_local.auto_subscribe_stack.append((thread_local.reactive_used, thread_local.reactive_watch, self, run_set, seq))
+        thread_local.auto_subscribe_stack.append((thread_local._reactive_used, thread_local.reactive_watch, self, run_set, seq))
         thread_local.reactive_watch = self.add
-        thread_local.reactive_used = reactive_used
+        thread_local._reactive_used = reactive_used
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         prev_used, prev_watch, mgr, run_set, seq = thread_local.auto_subscribe_stack.pop()
         assert mgr is self
-        thread_local.reactive_used = prev_used
+        thread_local._reactive_used = prev_used
         thread_local.reactive_watch = prev_watch
         with self._lock:
             self._runs.pop(id(run_set), None)
@@ -1524,11 +1549,20 @@ class Context:
 
 
 class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
+    subscribed: Dict[ValueBase, Callable] = {}
+    _runs: Dict[int, Set[ValueBase]] = {}
+    _last_succeeded: Set[ValueBase] = set()
+    _latest: Set[ValueBase] = set()
+    _last_succeeded_seq: int = 0
+    _latest_seq: int = 0
+    _seq: int = 0
+    _closed: bool = False
+    _activated: bool = False
+    _has_effect: bool = False
+    _set_counter: Optional[Callable[[Callable[[int], int]], None]] = None
+
     def __init__(self, element: solara.Element):
         self.element = element
-        self._set_counter: Optional[Callable[[Callable[[int], int]], None]] = None
-        super().__init__()
-        self.on_change = self._force_update
 
     def _force_update(self):
         # can we do just x+1 to collapse multiple updates into one?
@@ -1551,10 +1585,64 @@ class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
     def _on_close(self):
         return self.unsubscribe_all
 
+    def unsubscribe_all(self):
+        if not self._activated:
+            self._closed = True
+            self.reactive_used = None
+            self._set_counter = None
+            return
+        self._set_counter = None
+        super().unsubscribe_all()
+
+    def _first_add(self, reactive: ValueBase):
+        if self._closed:
+            return
+        if not self._activated:
+            # Lazily allocate base tracking structures and the keyed force-update state
+            # on the component's first reactive read. Keyed use_state does not advance
+            # state_index, so calling it here never perturbs hook ordering.
+            super().__init__()
+            self.on_change = self._force_update
+            self._activated = True
+            _, self._set_counter = solara.use_state(0, key="auto_subscribe_force_update_counter")
+            run_set: Set[ValueBase] = set()
+            self._seq = 1
+            self._runs[id(run_set)] = run_set
+            used = thread_local._reactive_used
+            self.reactive_used = used if isinstance(used, set) else None
+            stack = thread_local.auto_subscribe_stack
+            if stack and stack[-1][2] is self:
+                prev_used, prev_watch, _, _, _ = stack[-1]
+                stack[-1] = (prev_used, prev_watch, self, run_set, 1)
+            thread_local.reactive_watch = self.add
+        self.add(reactive)
+
     def __enter__(self):
-        _, self._set_counter = solara.use_state(0, key="auto_subscribe_force_update_counter")
-        solara.use_effect(self._on_close, [])
+        if not self._activated:
+            # Fast path for components that have not read any reactive yet: avoid lock,
+            # set allocations, use_state, and use_effect until a reactive is actually read.
+            thread_local.auto_subscribe_stack.append((thread_local._reactive_used, thread_local.reactive_watch, self, _LAZY_RUN_SET, 0))
+            thread_local.reactive_watch = self._first_add
+            thread_local._reactive_used = _LAZY_REACTIVE_USED
+            return
+        if self._set_counter is None:
+            _, self._set_counter = solara.use_state(0, key="auto_subscribe_force_update_counter")
         super().__enter__()
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if not self._activated:
+            prev_used, prev_watch, mgr, _, _ = thread_local.auto_subscribe_stack.pop()
+            assert mgr is self
+            thread_local._reactive_used = prev_used
+            thread_local.reactive_watch = prev_watch
+            return
+        super().__exit__(exc_type, exc_val, exc_tb)
+        # Register the unmount cleanup effect after the component's own hooks so effect
+        # indices stay stable even when a component first reads a reactive on a later
+        # render. Skip on exception so we never overwrite a skipped user effect slot.
+        if exc_type is None and (self._has_effect or self.subscribed):
+            solara.use_effect(self._on_close, [])
+            self._has_effect = True
 
 
 class AutoSubscribeContextManager(AutoSubscribeContextManagerBase):

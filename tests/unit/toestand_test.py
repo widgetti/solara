@@ -2961,3 +2961,152 @@ def test_reactive_fast_paths_and_context_cache(no_kernel_context):
     del c_cached
     gc.collect()
     assert ctx2_ref() is None
+
+
+def test_lazy_auto_subscribe_pure_and_delayed_activation(kernel_context):
+    r = Reactive(10)
+    user_mounts = 0
+    user_cleanups = 0
+    set_read_r_fn = None
+
+    @solara.component
+    def PureLeaf(text: str):
+        return solara.Text(text)
+
+    @solara.component
+    def DelayedReader():
+        nonlocal user_mounts, user_cleanups, set_read_r_fn
+        read_r, set_read_r = solara.use_state(False)
+        set_read_r_fn = set_read_r
+
+        def effect():
+            nonlocal user_mounts, user_cleanups
+            user_mounts += 1
+
+            def cleanup():
+                nonlocal user_cleanups
+                user_cleanups += 1
+
+            return cleanup
+
+        solara.use_effect(effect, [])
+        val = r.value if read_r else 0
+        return PureLeaf(f"v={val}")
+
+    box, rc = solara.render(DelayedReader(), handle_error=False)
+    # Render 1: neither DelayedReader nor PureLeaf read a reactive.
+    root_ctx = rc.context_root.children["/"]
+    leaf_ctx = root_ctx.children["/"]
+    assert len(root_ctx.effects) == 1
+    assert len(leaf_ctx.effects) == 0
+    assert "auto_subscribe_force_update_counter" not in root_ctx.state
+    assert "auto_subscribe_force_update_counter" not in leaf_ctx.state
+    assert user_mounts == 1
+    assert _listener_count(r, kernel_context.id) == 0
+
+    # Render 2: DelayedReader reads r for the first time -> activates and subscribes.
+    assert set_read_r_fn is not None
+    set_read_r_fn(True)
+    assert len(root_ctx.effects) == 2
+    assert user_mounts == 1  # user effect was not disturbed
+    assert _listener_count(r, kernel_context.id) == 1
+    assert rc.find(v.Html).widget.children == ["v=10"]
+
+    r.value = 20
+    assert rc.find(v.Html).widget.children == ["v=20"]
+
+    # Render 3: DelayedReader stops reading r -> unsubscribes, hook count remains stable.
+    set_read_r_fn(False)
+    assert _listener_count(r, kernel_context.id) == 0
+    assert rc.find(v.Html).widget.children == ["v=0"]
+
+    # Re-subscribe, then close -> both user cleanup and unsubscribe_all run.
+    set_read_r_fn(True)
+    assert _listener_count(r, kernel_context.id) == 1
+    rc.close()
+    assert user_cleanups == 1
+    assert _listener_count(r, kernel_context.id) == 0
+
+
+def test_lazy_auto_subscribe_exception_recovery_preserves_user_effects(kernel_context):
+    import ipywidgets as widgets
+    import reacton.core
+
+    r = Reactive(0)
+    user_mounts = 0
+    user_cleanups = 0
+    set_mode_fn = None
+
+    @solara.component
+    def Fallible():
+        nonlocal user_mounts, user_cleanups, set_mode_fn
+        mode, set_mode = solara.use_state("pure")
+        set_mode_fn = set_mode
+        if mode != "pure":
+            val = r.value
+            if val == 0:
+                raise ValueError("fail before user use_effect")
+        else:
+            val = -1
+
+        def effect():
+            nonlocal user_mounts, user_cleanups
+            user_mounts += 1
+
+            def cleanup():
+                nonlocal user_cleanups
+                user_cleanups += 1
+
+            return cleanup
+
+        solara.use_effect(effect, [])
+        return solara.Text(f"ok={val}")
+
+    # Render 1: pure (0 reactive reads), user_effect mounts at index 0.
+    rc = reacton.core._render_context_class()(Fallible(), container=widgets.VBox(), handle_error=False)
+    rc.render(Fallible(), rc.container)
+    assert user_mounts == 1
+    assert _listener_count(r, kernel_context.id) == 0
+
+    # Render 2: first reactive read happens AND raises BEFORE user_effect.
+    # AutoSubscribe must subscribe + set _set_counter without clobbering user_effect at index 0.
+    assert set_mode_fn is not None
+    with pytest.raises(ValueError, match="fail before user use_effect"):
+        set_mode_fn("reactive")
+    assert _listener_count(r, kernel_context.id) == 1
+    assert user_mounts == 1
+    assert user_cleanups == 0
+
+    # Render 3: updating r triggers recovery, preserves user_effect at index 0, and arms _on_close at index 1.
+    r.value = 1
+    assert user_mounts == 1
+    assert rc.find(v.Html).widget.children == ["ok=1"]
+
+    # Render 4: already-activated component fails BEFORE user_effect, then recovers again.
+    with pytest.raises(ValueError, match="fail before user use_effect"):
+        r.value = 0
+    assert user_mounts == 1
+    assert user_cleanups == 0
+
+    r.value = 2
+    assert user_mounts == 1
+    assert rc.find(v.Html).widget.children == ["ok=2"]
+
+    rc.close()
+    assert user_cleanups == 1
+    assert _listener_count(r, kernel_context.id) == 0
+
+    # Under handle_error=True, unmount after a post-mount exception runs both cleanups.
+    r.value = 1
+    user_mounts = 0
+    user_cleanups = 0
+    _, rc2 = solara.render(Fallible(), handle_error=True)
+    assert set_mode_fn is not None
+    set_mode_fn("reactive")
+    assert user_mounts == 1
+    assert _listener_count(r, kernel_context.id) == 1
+
+    r.value = 0  # ErrorBoundary catches and unmounts Fallible
+    assert user_cleanups == 1
+    assert _listener_count(r, kernel_context.id) == 0
+    rc2.close()
