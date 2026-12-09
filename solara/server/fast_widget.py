@@ -21,6 +21,7 @@ import asyncio
 import collections
 import contextlib
 import inspect
+import itertools
 import json
 import logging
 import math
@@ -55,9 +56,31 @@ _vw_mod = sys.modules["ipyvue.VueWidget"]
 _FORCE_LOAD = _fl_mod.force_load_instance
 _STOCK_WIDGET_TO_JSON = _iw._widget_to_json
 _MISSING = object()
+_OBJ_SETATTR = object.__setattr__
 _JSON_ENCODE = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, default=_skernel.json_default).encode
 _STRICT_JSON_ENCODE = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, allow_nan=False, default=_skernel.json_default).encode
 _STOCK_STRICT_JSON_ENCODE = json.JSONEncoder(allow_nan=False).encode
+
+
+def _json_default_fast(obj: Any) -> Any:
+    if type(obj) is DictWidget:
+        return f"IPY_MODEL_{obj._model_id}"
+    return _skernel.json_default(obj)
+
+
+_STRICT_JSON_ENCODE_FAST = json.JSONEncoder(separators=(",", ":"), ensure_ascii=False, allow_nan=False, default=_json_default_fast).encode
+_ENCODE_BASESTRING = json.encoder.encode_basestring  # type: ignore[attr-defined]
+_C_MAKE_ENCODER = getattr(json.encoder, "c_make_encoder", None)
+if _C_MAKE_ENCODER is not None:
+    _C_STRICT_ITERENCODE_FAST = _C_MAKE_ENCODER(None, _json_default_fast, _ENCODE_BASESTRING, None, ":", ",", False, False, False)
+
+    def _encode_state_strict_fast(state: dict[str, Any]) -> str:
+        return "".join(_C_STRICT_ITERENCODE_FAST(state, 0))
+else:
+
+    def _encode_state_strict_fast(state: dict[str, Any]) -> str:
+        return _STRICT_JSON_ENCODE_FAST(state)
+
 
 _SAFE_INITS = frozenset(
     {
@@ -114,26 +137,45 @@ _BINARY_TRAIT_TYPES = tuple(t for t in (getattr(traitlets, "Bytes", None), getat
 
 _SCHEMA_CACHE: weakref.WeakKeyDictionary[Any, FastWidgetSchema] = weakref.WeakKeyDictionary()
 _ELIGIBLE_CACHE: weakref.WeakKeyDictionary[Any, bool] = weakref.WeakKeyDictionary()
+_ELIGIBLE_SCHEMA_CACHE: weakref.WeakKeyDictionary[Any, FastWidgetSchema | None] = weakref.WeakKeyDictionary()
+_NON_BYTES_TYPES = frozenset({str, list, tuple, bool, int, float, type(None), dict})
 _ESCAPED_STR_CACHE: dict[str, str] = {}
 _SEQ_LOCK = threading.Lock()
-_WIDGET_SEQ = 0
-_MSG_SEQ = 0
+_THREAD_SEQ = 0
 _NEXT_SCHEMA_ID = 0
 _INSTALLED = False
+_TLS = threading.local()
+
+
+def _get_tls_id_gen() -> tuple[str, Callable[[], int]]:
+    gen = getattr(_TLS, "id_gen", None)
+    if gen is not None:
+        return gen
+    global _THREAD_SEQ
+    with _SEQ_LOCK:
+        _THREAD_SEQ += 1
+        tid = _THREAD_SEQ
+    gen = (f"dw{tid}_", itertools.count(1).__next__)
+    _TLS.id_gen = gen
+    return gen
 
 
 def _next_widget_id() -> str:
-    global _WIDGET_SEQ
-    with _SEQ_LOCK:
-        _WIDGET_SEQ += 1
-        return f"dw{_WIDGET_SEQ}"
+    prefix, next_n = _get_tls_id_gen()
+    return f"{prefix}{next_n()}"
 
 
 def _next_msg_id(prefix: str = "pm") -> str:
-    global _MSG_SEQ
-    with _SEQ_LOCK:
-        _MSG_SEQ += 1
-        return f"{prefix}{_MSG_SEQ}"
+    next_n = getattr(_TLS, "msg_next", None)
+    if next_n is None:
+        global _THREAD_SEQ
+        with _SEQ_LOCK:
+            _THREAD_SEQ += 1
+            tid = _THREAD_SEQ
+        _TLS.msg_prefix = f"{tid}_"
+        next_n = itertools.count(1).__next__
+        _TLS.msg_next = next_n
+    return f"{prefix}{_TLS.msg_prefix}{next_n()}"
 
 
 def _values_equal(a: Any, b: Any) -> bool:
@@ -420,6 +462,19 @@ def get_schema(cls: Any) -> FastWidgetSchema:
     return schema
 
 
+def _get_eligible_schema(cls: Any) -> FastWidgetSchema | None:
+    hit = _ELIGIBLE_SCHEMA_CACHE.get(cls, _MISSING)
+    if hit is not _MISSING:
+        return hit  # type: ignore[return-value]
+    if not is_eligible(cls):
+        if isinstance(cls, type):
+            _ELIGIBLE_SCHEMA_CACHE[cls] = None
+        return None
+    schema = get_schema(cls)
+    _ELIGIBLE_SCHEMA_CACHE[cls] = schema
+    return schema
+
+
 def _env_prefix(kernel: Any) -> str:
     now = int(time.time())
     if getattr(kernel, "_solara_env_sec", -1) == now:
@@ -435,6 +490,8 @@ def _env_prefix(kernel: Any) -> str:
 
 def _serialize_prop_value(schema: FastWidgetSchema, name: str, value: Any, widget: Any) -> Any:
     if schema.custom_to_json and name in schema.custom_to_json:
+        if name == "children" and type(value) is tuple:
+            value = list(value)
         return schema.custom_to_json[name](value, widget)
     return _fast_to_json(value, None)
 
@@ -450,13 +507,15 @@ def _encode_val_with_strict(schema: FastWidgetSchema, name: str, value: Any, wid
     if name in schema.large_str_props and type(value) is str:
         return _escape_str_cached(value), True
     if schema.custom_to_json and name in schema.custom_to_json:
+        if name == "children" and type(value) is tuple:
+            value = list(value)
         value = schema.custom_to_json[name](value, widget)
     else:
         tv = type(value)
         if tv is DictWidget:
             return f'"IPY_MODEL_{value._model_id}"', True
         if tv is str:
-            return _JSON_ENCODE(value), True
+            return _ENCODE_BASESTRING(value), True
         if tv is bool:
             return ("true" if value else "false"), True
         if tv is int:
@@ -465,6 +524,20 @@ def _encode_val_with_strict(schema: FastWidgetSchema, name: str, value: Any, wid
             return _JSON_ENCODE(value), math.isfinite(value)
         if value is None:
             return "null", True
+        if tv is tuple or tv is list:
+            if not value:
+                return "[]", True
+            item_parts: list[str] = []
+            for item in value:
+                ti = type(item)
+                if ti is DictWidget:
+                    item_parts.append(f'"IPY_MODEL_{item._model_id}"')
+                elif ti is str:
+                    item_parts.append(_ENCODE_BASESTRING(item))
+                else:
+                    break
+            else:
+                return "[" + ",".join(item_parts) + "]", True
         value = _fast_to_json(value, None)
     return _encode_json_strict(value)
 
@@ -474,19 +547,101 @@ def _encode_val(schema: FastWidgetSchema, name: str, value: Any, widget: Any) ->
 
 
 class _BatchState:
-    __slots__ = ("cond", "depth", "ops", "pending_schemas", "sent_schemas", "active_ws_ref", "outbox", "outbox_seq", "drained_seq", "draining")
+    __slots__ = (
+        "lock",
+        "cond",
+        "depth",
+        "ops",
+        "pending_schemas",
+        "sent_schemas",
+        "active_ws_ref",
+        "ctx_ref",
+        "outbox",
+        "outbox_seq",
+        "drained_seq",
+        "draining",
+    )
 
     def __init__(self) -> None:
-        self.cond = threading.Condition()
+        self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
         self.depth = 0
         self.ops: list[str] = []
         self.pending_schemas: list[str] = []
         self.sent_schemas: set[str] = set()
         self.active_ws_ref: weakref.ref | None = None
+        self.ctx_ref: weakref.ref | None = None
         self.outbox: collections.deque[tuple[Any, Any, Any, int]] = collections.deque()
         self.outbox_seq = 0
         self.drained_seq = 0
         self.draining = False
+
+
+class _RenderScope:
+    """Thread-local render-pass cache of kernel/context/socket references for fast batch appends."""
+
+    __slots__ = (
+        "ctx",
+        "ctx_ref",
+        "thread_key",
+        "async_stack_empty",
+        "kernel",
+        "session",
+        "comms",
+        "state",
+        "lock",
+        "bound_ws",
+        "bound_ws_ref",
+        "ws_set",
+        "id_prefix",
+        "next_id",
+    )
+
+    def __init__(
+        self,
+        ctx: Any,
+        ctx_ref: Any,
+        thread_key: str,
+        async_stack_empty: bool,
+        kernel: Any,
+        session: Any,
+        comms: dict[str, Any] | None,
+        state: _BatchState,
+        bound_ws: Any,
+        bound_ws_ref: Any,
+        ws_set: Any,
+        id_prefix: str,
+        next_id: Callable[[], int],
+    ) -> None:
+        self.ctx = ctx
+        self.ctx_ref = ctx_ref
+        self.thread_key = thread_key
+        self.async_stack_empty = async_stack_empty
+        self.kernel = kernel
+        self.session = session
+        self.comms = comms
+        self.state = state
+        self.lock = state.lock
+        self.bound_ws = bound_ws
+        self.bound_ws_ref = bound_ws_ref
+        self.ws_set = ws_set
+        self.id_prefix = id_prefix
+        self.next_id = next_id
+
+
+def _scope_matches_current_context(scope: _RenderScope) -> bool:
+    """Return True when ``scope.ctx`` is still the active kernel context on this thread/task."""
+    if _settings.kernel.threaded:
+        if _kc.async_stack.get():
+            return _kc.current_context.get(_kc.get_current_thread_key()) is scope.ctx
+        return scope.async_stack_empty and _kc.current_context.get(scope.thread_key) is scope.ctx
+    if _kc.async_context_id is not None:
+        try:
+            key = _kc.async_context_id.get()
+        except LookupError:
+            return False
+        return _kc.current_context.get(key) is scope.ctx
+    return False
 
 
 def _in_running_event_loop() -> bool:
@@ -615,12 +770,32 @@ def _drain_outbox(kernel: Any, state: _BatchState, wait_seq: int = 0) -> None:
 
 def _send_framed(
     kernel: Any,
-    make_compact: Callable[[], str],
+    make_compact: str | Callable[[], str],
     make_standard: Callable[[], str],
     *,
     schema_entry: tuple[str, str] | None = None,
 ) -> None:
     """Atomically snapshot attached sockets, queue compact op during render, or send standard."""
+    scope: _RenderScope | None = getattr(_TLS, "scope", None)
+    if scope is not None and scope.kernel is kernel:
+        scope_state = scope.state
+        with scope.lock:
+            if (
+                scope_state.depth > 0
+                and _settings.server.widget_batch
+                and _settings.server.widget_backend == "fast"
+                and len(scope.ws_set) == 1
+                and scope.bound_ws in scope.ws_set
+                and scope_state.active_ws_ref is scope.bound_ws_ref
+            ):
+                op = make_compact if type(make_compact) is str else make_compact()  # type: ignore[operator]
+                if schema_entry is not None:
+                    cls_id, schema_json = schema_entry
+                    if cls_id not in scope_state.sent_schemas:
+                        scope_state.sent_schemas.add(cls_id)
+                        scope_state.pending_schemas.append(f'"{cls_id}":{{{schema_json}}}')
+                scope_state.ops.append(op)
+                return
     session = getattr(kernel, "session", None)
     if session is None or not session.websockets:
         return
@@ -635,7 +810,7 @@ def _send_framed(
         if not websockets:
             return
         if state.depth > 0 and _batching_enabled() and len(websockets) == 1 and _bind_single_ws_locked(kernel, state, websockets[0]):
-            op = make_compact()
+            op = make_compact if type(make_compact) is str else make_compact()  # type: ignore[operator]
             if schema_entry is not None:
                 cls_id, schema_json = schema_entry
                 if cls_id not in state.sent_schemas:
@@ -652,6 +827,20 @@ def _send_framed(
 
 def _send_ws_op(kernel: Any, payload: str, *, batchable: bool = True) -> None:
     """Queue a raw Jupyter iopub JSON message in the active batch, or send directly."""
+    scope: _RenderScope | None = getattr(_TLS, "scope", None)
+    if batchable and scope is not None and scope.kernel is kernel:
+        scope_state = scope.state
+        with scope.lock:
+            if (
+                scope_state.depth > 0
+                and _settings.server.widget_batch
+                and _settings.server.widget_backend == "fast"
+                and len(scope.ws_set) == 1
+                and scope.bound_ws in scope.ws_set
+                and scope_state.active_ws_ref is scope.bound_ws_ref
+            ):
+                scope_state.ops.append('["r",' + payload + "]")
+                return
     session = getattr(kernel, "session", None)
     if session is None or not session.websockets:
         return
@@ -723,20 +912,30 @@ class DictWidget:
     cross_validation_lock = contextlib.nullcontext()
     _trait_validators: tuple[Any, ...] = ()
 
-    def __init__(self, schema: FastWidgetSchema, model_id: str, state: dict[str, Any], kernel: Any, ctx: Any = None, rc: Any = None) -> None:
-        object.__setattr__(self, "_schema", schema)
-        object.__setattr__(self, "_model_id", model_id)
-        object.__setattr__(self, "_state", state)
-        object.__setattr__(self, "_kernel", kernel)
-        object.__setattr__(self, "_ctx_ref", weakref.ref(ctx) if ctx is not None else None)
-        object.__setattr__(self, "_rc", rc)
-        object.__setattr__(self, "_observers", None)
-        object.__setattr__(self, "_events_map", None)
-        object.__setattr__(self, "_hold_sync", 0)
-        object.__setattr__(self, "_pending", None)
-        object.__setattr__(self, "_closed", False)
-        object.__setattr__(self, "_react_meta", None)
-        object.__setattr__(self, "_on_close", None)
+    def __init__(
+        self,
+        schema: FastWidgetSchema,
+        model_id: str,
+        state: dict[str, Any],
+        kernel: Any,
+        ctx: Any = None,
+        rc: Any = None,
+        ctx_ref: Any = None,
+    ) -> None:
+        _set = _OBJ_SETATTR
+        _set(self, "_schema", schema)
+        _set(self, "_model_id", model_id)
+        _set(self, "_state", state)
+        _set(self, "_kernel", kernel)
+        _set(self, "_ctx_ref", ctx_ref if ctx_ref is not None else (weakref.ref(ctx) if ctx is not None else None))
+        _set(self, "_rc", rc)
+        _set(self, "_observers", None)
+        _set(self, "_events_map", None)
+        _set(self, "_hold_sync", 0)
+        _set(self, "_pending", None)
+        _set(self, "_closed", False)
+        _set(self, "_react_meta", None)
+        _set(self, "_on_close", None)
 
     @property
     def model_id(self) -> str:
@@ -812,7 +1011,12 @@ class DictWidget:
     def __getattr__(self, name: str) -> Any:
         st = self._state
         if name in st:
-            return st[name]
+            v = st[name]
+            if name == "children" and type(v) is tuple:
+                # Materialize a live list on first read so in-place edits (e.g. w.children.append) persist.
+                v = list(v)
+                st[name] = v
+            return v
         sc = self._schema
         if name in sc.defaults:
             v = sc.defaults[name]
@@ -836,11 +1040,15 @@ class DictWidget:
         sc = self._schema
         st = self._state
         old = st.get(name, sc.defaults.get(name, _MISSING))
-        st[name] = value
-        if _values_equal(old, value):
+        stored = tuple(value) if (name == "children" and type(value) is list) else value
+        st[name] = stored
+        cmp_old = tuple(old) if (name == "children" and type(old) is list) else old
+        if _values_equal(cmp_old, stored):
             return
         if self._observers and not _rcore.are_events_supressed():
-            chg = {"name": name, "old": old, "new": value, "owner": self, "type": "change"}
+            obs_old = list(old) if (name == "children" and type(old) is tuple) else old
+            obs_new = list(stored) if (name == "children" and type(stored) is tuple) else stored
+            chg = {"name": name, "old": obs_old, "new": obs_new, "owner": self, "type": "change"}
             for handler in list(self._observers.get(name, ())) + list(self._observers.get(traitlets.All, ())):
                 handler(chg)
         if name not in sc.sync_set:
@@ -958,12 +1166,16 @@ class DictWidget:
                             logger.warning("Ignoring invalid frontend value for %s.%s", cls.__name__, k)
                             continue
                     old = self._state.get(k, sc.defaults.get(k, _MISSING))
-                    if _values_equal(old, v):
+                    stored_v = tuple(v) if (k == "children" and type(v) is list) else v
+                    cmp_old = tuple(old) if (k == "children" and type(old) is list) else old
+                    if _values_equal(cmp_old, stored_v):
                         continue
-                    self._state[k] = v
+                    self._state[k] = stored_v
                     changed_keys.append(k)
                     if self._observers and not _rcore.are_events_supressed():
-                        chg = {"name": k, "old": old, "new": v, "owner": self, "type": "change"}
+                        obs_old = list(old) if (k == "children" and type(old) is tuple) else old
+                        obs_new = list(stored_v) if (k == "children" and type(stored_v) is tuple) else stored_v
+                        chg = {"name": k, "old": obs_old, "new": obs_new, "owner": self, "type": "change"}
                         for handler in list(self._observers.get(k, ())) + list(self._observers.get(traitlets.All, ())):
                             handler(chg)
             # When multiple clients (e.g. a popout window) share this kernel, broadcast frontend changes.
@@ -1094,19 +1306,38 @@ def _get_current_context_safe() -> Any | None:
         return None
 
 
-def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> DictWidget | None:
-    ctx = _get_current_context_safe()
-    if ctx is None:
-        return None
-    kernel = ctx.kernel
-    if kernel is None:
-        return None
-    sc = get_schema(cls)
-    state = dict(kwargs)
+def _create_dict_widget(
+    cls: Any,
+    sc: FastWidgetSchema,
+    state: dict[str, Any],
+    rc: Any = None,
+    all_sync: bool = False,
+) -> DictWidget | None:
+    scope: _RenderScope | None = getattr(_TLS, "scope", None)
+    if scope is not None and _scope_matches_current_context(scope):
+        ctx = scope.ctx
+        ctx_ref = scope.ctx_ref
+        kernel = scope.kernel
+        session = scope.session
+        comms = scope.comms
+        cid: str | None = f"{scope.id_prefix}{scope.next_id()}"
+    else:
+        ctx = _get_current_context_safe()
+        if ctx is None:
+            return None
+        kernel = ctx.kernel
+        if kernel is None:
+            return None
+        ctx_ref = None
+        session = kernel.session
+        cm = kernel.comm_manager
+        comms = cm.comms if cm is not None else None
+        cid = None
     on_close: Callable[[], None] | None = None
     if sc.has_fast_prepare:
         on_close = cls._fast_widget_prepare(state)
-    cid: str | None = None
+        all_sync = False
+    registered_cid: str | None = None
     try:
         if sc.is_vue_template and sc.template_abs_path and "template" not in state:
             tw = ctx.templates.get(sc.template_abs_path)
@@ -1127,23 +1358,38 @@ def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> Dict
             if tw is not None:
                 state["template"] = tw
 
-        cid = _next_widget_id()
-        w = DictWidget(sc, cid, state, kernel, ctx=ctx, rc=rc)
+        if cid is None:
+            cid = _next_widget_id()
+        w = DictWidget(sc, cid, state, kernel, ctx=ctx, rc=rc, ctx_ref=ctx_ref)
         ctx.widgets[cid] = w
-        if kernel.comm_manager is not None:
-            kernel.comm_manager.comms[cid] = w
-        if kernel.session is not None and kernel.session.websockets:
-            passed = frozenset(k for k in state if k in sc.sync_set)
+        registered_cid = cid
+        if comms is not None:
+            comms[cid] = w
+        if session is not None and session.websockets:
+            sync_set = sc.sync_set
+            state_json: str | None = None
             is_strict_json = True
-            parts: list[str] = []
-            for k in passed:
-                encoded, val_strict = _encode_val_with_strict(sc, k, state[k], w)
-                if not val_strict:
-                    is_strict_json = False
-                parts.append(f'"{k}":{encoded}')
-            joined_parts = ",".join(parts)
+            # Fast whole-dict C encode when all keys are sync traits with no custom serializers or large cached strings.
+            if all_sync and sc.compact_schema_valid and sc.custom_to_json is None and not sc.large_str_props:
+                try:
+                    state_json = _encode_state_strict_fast(state)
+                except (TypeError, ValueError, RecursionError):
+                    state_json = None
+
+            if state_json is not None:
+                joined_parts = state_json[1:-1]
+            else:
+                parts: list[str] = []
+                for k, v in state.items():
+                    if k in sync_set:
+                        encoded, val_strict = _encode_val_with_strict(sc, k, v, w)
+                        if not val_strict:
+                            is_strict_json = False
+                        parts.append(f'"{k}":{encoded}')
+                joined_parts = ",".join(parts)
 
             def _make_standard() -> str:
+                passed = frozenset(state) if state_json is not None else frozenset(k for k in state if k in sync_set)
                 tail = sc.get_tail(passed, trimmed=True)
                 body = (joined_parts + "," + tail) if (joined_parts and tail) else (joined_parts or tail)
                 mid = _next_msg_id()
@@ -1156,26 +1402,42 @@ def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> Dict
                 )
 
             if sc.compact_schema_valid and is_strict_json:
+                obj_json = state_json if state_json is not None else f"{{{joined_parts}}}"
+                compact_op: str | Callable[[], str] = (
+                    f'["o","{cid}","{sc.cls_id}",{obj_json}]'
+                    if (scope is not None and scope.kernel is kernel)
+                    else (lambda: f'["o","{cid}","{sc.cls_id}",{obj_json}]')
+                )
                 _send_framed(
                     kernel,
-                    lambda: f'["o","{cid}","{sc.cls_id}",{{{joined_parts}}}]',
+                    compact_op,
                     _make_standard,
                     schema_entry=(sc.cls_id, sc.trim_tail_cache[frozenset()]),
                 )
             else:
+                passed = frozenset(k for k in state if k in sync_set)
                 tail_is_strict = sc.nonfinite_trim_names.issubset(passed)
                 _send_ws_op(kernel, _make_standard(), batchable=is_strict_json and tail_is_strict)
-        w._on_close = on_close
-        on_close = None
+        if on_close is not None:
+            _OBJ_SETATTR(w, "_on_close", on_close)
+            on_close = None
     except Exception:
-        if cid is not None:
-            ctx.widgets.pop(cid, None)
-            if kernel.comm_manager is not None:
-                kernel.comm_manager.comms.pop(cid, None)
+        if registered_cid is not None:
+            ctx.widgets.pop(registered_cid, None)
+            if comms is not None:
+                comms.pop(registered_cid, None)
         if on_close is not None:
             on_close()
         raise
     return w
+
+
+def create_dict_widget(cls: Any, kwargs: dict[str, Any], rc: Any = None) -> DictWidget | None:
+    sc = get_schema(cls)
+    state = dict(kwargs)
+    if "children" in state and type(state["children"]) is list:
+        state["children"] = tuple(state["children"])
+    return _create_dict_widget(cls, sc, state, rc=rc)
 
 
 class FastWidgetAdapter:
@@ -1185,32 +1447,40 @@ class FastWidgetAdapter:
         if _settings.server.widget_backend != "fast":
             return None
         cls = el.component.widget
-        if not is_eligible(cls):
+        sc = _get_eligible_schema(cls)
+        if sc is None:
             return None
         # Fall back to stock widget if dynamic `components` or binary values are passed in kwargs.
-        if kwargs.get("components"):
+        if "components" in kwargs and kwargs["components"]:
             return None
-        for val in kwargs.values():
-            if isinstance(val, (bytes, bytearray, memoryview)):
-                return None
-        sc = get_schema(cls)
-        normal_kwargs: dict[str, Any] = {}
-        listeners: dict[str, Any] = {}
+        state: dict[str, Any] = {}
+        listeners: dict[str, Any] | None = None
         all_names = sc.all_names
+        sync_set = sc.sync_set
+        all_sync = True
         for name, value in kwargs.items():
-            if name.startswith("on_") and name not in all_names:
+            tv = type(value)
+            if tv not in _NON_BYTES_TYPES and isinstance(value, (bytes, bytearray, memoryview)):
+                return None
+            if name in sync_set:
+                state[name] = tuple(value) if (name == "children" and tv is list) else value
+            elif name.startswith("on_") and name not in all_names:
+                if listeners is None:
+                    listeners = {}
                 listeners[name] = value
             else:
-                normal_kwargs[name] = value
+                all_sync = False
+                state[name] = value
         rc = _rcore.get_render_context(required=True)
-        w = create_dict_widget(cls, normal_kwargs, rc=rc)
+        w = _create_dict_widget(cls, sc, state, rc=rc, all_sync=all_sync)
         if w is None:
             return None
         if el._meta:
-            w._react_meta = dict(el._meta)
-        for name, callback in listeners.items():
-            if callback is not None:
-                el._add_widget_event_listener(w, name, callback)
+            _OBJ_SETATTR(w, "_react_meta", dict(el._meta))
+        if listeners is not None:
+            for name, callback in listeners.items():
+                if callback is not None:
+                    el._add_widget_event_listener(w, name, callback)
         return w, set()
 
     def owns_widget(self, widget: Any) -> bool:
@@ -1248,17 +1518,63 @@ class FastWidgetAdapter:
         if not _batching_enabled():
             yield
             return
+        prev_scope: _RenderScope | None = getattr(_TLS, "scope", None)
+        if prev_scope is not None and _scope_matches_current_context(prev_scope):
+            # Nested render on the same context: reuse the outer thread-local cache.
+            state = prev_scope.state
+            with state.lock:
+                state.depth += 1
+            try:
+                yield
+            finally:
+                with state.cond:
+                    state.depth -= 1
+                    flush_seq = _enqueue_flush_locked(prev_scope.kernel, state) if state.depth == 0 else 0
+                if flush_seq:
+                    _drain_outbox(prev_scope.kernel, state, flush_seq)
+            return
+
         ctx = _get_current_context_safe()
         kernel = ctx.kernel if ctx is not None else None
         if kernel is None or not _can_use_compact_batch(kernel):
             yield
             return
         state = _get_batch_state(kernel)
-        with state.cond:
+        session = kernel.session
+        scope: _RenderScope | None = None
+        id_prefix, next_id = _get_tls_id_gen()
+        thread_key = _kc.get_current_thread_key()
+        async_stack_empty = not _kc.async_stack.get()
+        cm = kernel.comm_manager
+        comms = cm.comms if cm is not None else None
+        with state.lock:
             state.depth += 1
+            websockets = tuple(session.websockets)
+            if len(websockets) == 1 and _bind_single_ws_locked(kernel, state, websockets[0]):
+                if state.ctx_ref is None or state.ctx_ref() is not ctx:
+                    state.ctx_ref = weakref.ref(ctx)
+                scope = _RenderScope(
+                    ctx,
+                    state.ctx_ref,
+                    thread_key,
+                    async_stack_empty,
+                    kernel,
+                    session,
+                    comms,
+                    state,
+                    websockets[0],
+                    state.active_ws_ref,
+                    session.websockets,
+                    id_prefix,
+                    next_id,
+                )
+        if scope is not None:
+            _TLS.scope = scope
         try:
             yield
         finally:
+            if scope is not None:
+                _TLS.scope = prev_scope
             with state.cond:
                 state.depth -= 1
                 flush_seq = _enqueue_flush_locked(kernel, state) if state.depth == 0 else 0
@@ -1299,9 +1615,14 @@ def install() -> None:
         kernel = getattr(self, "parent", None)
         state = getattr(kernel, "_solara_batch_state", None) if kernel is not None else None
         if kernel is not None and state is not None and stream is not None:
-            # Fast check: when idle outside a render pass, skip serialization and locking entirely.
-            with state.cond:
-                intercept = state.depth > 0 or bool(state.ops) or bool(state.outbox) or state.draining
+            scope: _RenderScope | None = getattr(_TLS, "scope", None)
+            same_scope = scope is not None and scope.kernel is kernel
+            if same_scope:
+                intercept = True
+            else:
+                # Fast check: when idle outside a render pass, skip serialization and locking entirely.
+                with state.cond:
+                    intercept = state.depth > 0 or bool(state.ops) or bool(state.outbox) or state.draining
             if intercept:
                 # Serialize into immutable wire data before enqueueing so caller mutations
                 # to content dicts or bytearray buffers after send() returns cannot corrupt the frame.
@@ -1343,6 +1664,19 @@ def install() -> None:
                         header=header,
                         metadata=metadata,
                     )
+
+                if same_scope and scope is not None and not buffers and wire_strict and stream.channel == "iopub" and isinstance(wire, str):
+                    with scope.lock:
+                        if (
+                            state.depth > 0
+                            and _settings.server.widget_batch
+                            and _settings.server.widget_backend == "fast"
+                            and len(scope.ws_set) == 1
+                            and scope.bound_ws in scope.ws_set
+                            and state.active_ws_ref is scope.bound_ws_ref
+                        ):
+                            state.ops.append('["r",' + wire + "]")
+                            return None
 
                 with state.cond:
                     session = getattr(kernel, "session", None)
