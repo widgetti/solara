@@ -4,11 +4,12 @@ import pdb
 import queue
 import re
 import struct
+import threading
 import warnings
 import weakref
 from binascii import b2a_base64
 from datetime import datetime
-from typing import FrozenSet, Set, Union
+from typing import Any, FrozenSet, Optional, Set, Union
 
 import ipykernel
 import ipykernel.kernelbase
@@ -482,13 +483,42 @@ class Kernel(ipykernel.kernelbase.Kernel):
         comm_msg_types = ["comm_open", "comm_msg", "comm_close"]
         for msg_type in comm_msg_types:
             self.shell_handlers[msg_type] = getattr(self.comm_manager, msg_type)
-        self.shell = SolaraInteractiveShell()
-        self.shell.display_pub.session = self.session
-        self.shell.display_pub.pub_socket = self.iopub_socket
+        # Lazily create SolaraInteractiveShell on first access: most Solara sessions
+        # never invoke IPython display/get_ipython, and eager shell creation dominates
+        # per-session boot time and idle memory.
+        self._shell: Optional[SolaraInteractiveShell] = None
+        self._shell_lock = threading.Lock()
+        self._last_shell_parent: Optional[Any] = None
+        self._closed = False
+
+    @property
+    def shell(self) -> SolaraInteractiveShell:
+        shell = self._shell
+        if shell is not None:
+            return shell
+        if self._closed:
+            return None  # type: ignore[return-value]
+        with self._shell_lock:
+            shell = self._shell
+            if shell is None and not self._closed:
+                shell = SolaraInteractiveShell()
+                shell.display_pub.session = self.session
+                shell.display_pub.pub_socket = self.iopub_socket
+                if self._last_shell_parent is not None:
+                    shell.set_parent(self._last_shell_parent)
+                self._shell = shell
+            return self._shell  # type: ignore[return-value]
+
+    @shell.setter
+    def shell(self, value: Optional[SolaraInteractiveShell]) -> None:
+        with self._shell_lock:
+            self._shell = value
 
     def close(self):
         if self.comm_manager is None:
             raise RuntimeError("Kernel already closed")
+        with self._shell_lock:
+            self._closed = True
         self.session.close()
         self._cleanup_references()
 
@@ -509,15 +539,20 @@ class Kernel(ipykernel.kernelbase.Kernel):
             # a cycle. It is only kept for backward compatibility, ipykernel itself does not read it.
             self._parent_ident = {"shell": b"", "control": b""}
 
-            self.shell.display_pub.session = None  # type: ignore
-            self.shell.display_pub.pub_socket = None  # type: ignore
-            try:
-                self.shell._break_reference_cycles()
-            except Exception:
-                # the cycle gc will free the shell, continue the cleanup
-                logger.exception("Error breaking reference cycles in the shell, not fatal")
-            del self.shell.__dict__
-            self.shell = None  # type: ignore
+            with self._shell_lock:
+                self._closed = True
+                shell = self._shell
+                self._shell = None
+                self._last_shell_parent = None
+            if shell is not None:
+                shell.display_pub.session = None  # type: ignore
+                shell.display_pub.pub_socket = None  # type: ignore
+                try:
+                    shell._break_reference_cycles()
+                except Exception:
+                    # the cycle gc will free the shell, continue the cleanup
+                    logger.exception("Error breaking reference cycles in the shell, not fatal")
+                del shell.__dict__
             self.session.websockets.clear()
             self.session.stream = None  # type: ignore
             self.session = None  # type: ignore
@@ -549,4 +584,9 @@ class Kernel(ipykernel.kernelbase.Kernel):
         else:
             super().set_parent(ident, parent, channel)
         if channel == "shell":
-            self.shell.set_parent(parent)
+            with self._shell_lock:
+                if not self._closed:
+                    self._last_shell_parent = parent
+                shell = self._shell
+            if shell is not None:
+                shell.set_parent(parent)
