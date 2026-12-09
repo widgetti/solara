@@ -401,14 +401,27 @@ def AppLayout(
                     if fullscreen:
                         solara.Button(icon_name="mdi-fullscreen-exit", on_click=lambda: set_fullscreen(False), icon=True, dark=False)
             # in vue2 is was v-content, in vue3 it is v-main
-            MainComponent = v.Main if solara.util.ipyvuetify_major_version == 3 else v.Content  # type: ignore
-            with MainComponent(class_="solara-content-main", style_="height: 100%;").key("app-layout-content"):
-                # make sure the scrollbar does no go under the appbar by adding overflow: auto
-                # to a child of content, because content has padding-top: 64px (set by vuetify)
-                # the padding: 12px is needed for backward compatibility with the previously used
-                # v.Col which has this by default. If we do not use this, a solara.Column will
-                # use a margin: -12px which will make a horizontal scrollbar appear
-                solara.Div(style=style, classes=classes, children=children_content)
+            server_settings = getattr(getattr(getattr(solara, "server", None), "settings", None), "server", None)
+            use_plain_main = (
+                not use_drawer
+                and not show_app_bar
+                and not fullscreen
+                and server_settings is not None
+                and server_settings.frontend_runtime == "lite"
+                and server_settings.vuetify_loading == "off"
+            )
+            if use_plain_main:
+                with v.Html(tag="main", class_="v-main solara-content-main", style_="height: 100%;").key("app-layout-content"):
+                    solara.Div(style=style, classes=classes, children=children_content)
+            else:
+                MainComponent = v.Main if solara.util.ipyvuetify_major_version == 3 else v.Content  # type: ignore
+                with MainComponent(class_="solara-content-main", style_="height: 100%;").key("app-layout-content"):
+                    # make sure the scrollbar does no go under the appbar by adding overflow: auto
+                    # to a child of content, because content has padding-top: 64px (set by vuetify)
+                    # the padding: 12px is needed for backward compatibility with the previously used
+                    # v.Col which has this by default. If we do not use this, a solara.Column will
+                    # use a margin: -12px which will make a horizontal scrollbar appear
+                    solara.Div(style=style, classes=classes, children=children_content)
         if fullscreen:
             if IPYVUETIFY_V3:
                 dialog_element = v.Dialog(v_model=True, children=[], fullscreen=True, scrim=False, persistent=True, no_click_animation=True)

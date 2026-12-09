@@ -1,12 +1,12 @@
 from typing import Any, Callable
 
-import ipyvuetify
+import ipyvue
 import traitlets
 
 import solara
 
 
-class EchartsWidget(ipyvuetify.VuetifyTemplate):
+class EchartsWidget(ipyvue.VueTemplate):
     template_file = (__file__, "echarts.vue")
 
     attributes = traitlets.Dict(default_value=None, allow_none=True).tag(sync=True)

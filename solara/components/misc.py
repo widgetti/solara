@@ -1,5 +1,5 @@
 import warnings
-from typing import Any, Callable, Dict, List, Mapping, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Union
 
 import reacton
 import reacton.core
@@ -197,6 +197,22 @@ def HTML(tag="div", unsafe_innerHTML=None, style: Union[str, Dict[str, str], Non
     return solara.widgets.HTML.element(tag=tag, unsafe_innerHTML=unsafe_innerHTML, attributes=attributes)
 
 
+def _use_plain_div_for_layout() -> bool:
+    server_settings = getattr(getattr(getattr(solara, "server", None), "settings", None), "server", None)
+    return bool(server_settings is not None and server_settings.frontend_runtime == "lite" and server_settings.vuetify_loading != "eager")
+
+
+def _layout_container(class_: str, style_: str, children, *, margin: int = 0, padding: Optional[int] = None):
+    if _use_plain_div_for_layout():
+        prefix = "display: flex; "
+        if padding is not None:
+            prefix = f"display: flex; padding: {padding * 4}px; "
+        elif margin:
+            prefix = f"display: flex; margin: {margin * 4}px; "
+        return v.Html(tag="div", class_=_combine_classes(["v-sheet", class_]), style_=prefix + style_, children=children)
+    return v.Sheet(class_=class_, style_=style_, elevation=0, children=children)
+
+
 @solara.component
 def VBox(children=[], grow=True, align_items="stretch", classes: List[str] = []):
     """Deprecated. Use `Column` instead."""
@@ -204,7 +220,7 @@ def VBox(children=[], grow=True, align_items="stretch", classes: List[str] = [])
     if grow:
         style += "flex-grow: 1;"
     class_ = _combine_classes(["d-flex", *classes])
-    return v.Sheet(class_=class_, style_=style, elevation=0, children=children)
+    return _layout_container(class_=class_, style_=style, children=children)
 
 
 @solara.component
@@ -214,7 +230,7 @@ def HBox(children=[], grow=True, align_items="stretch", classes: List[str] = [])
     if grow:
         style += "flex-grow: 1;"
     class_ = _combine_classes(["d-flex", *classes])
-    return v.Sheet(class_=class_, style_=style, elevation=0, children=children)
+    return _layout_container(class_=class_, style_=style, children=children)
 
 
 @solara.component
@@ -255,7 +271,7 @@ def Row(children=[], gap="12px", justify="start", margin: int = 0, classes: List
     if justify not in (["start", "center", "end", "space-around", "space-between", "space-evenly"] + extra_justify_options):
         warnings.warn(f"Invalid value for justify: {justify}, possible values are: start, center, end, space-around, space-between, space-evenly")
     class_ = _combine_classes(["d-flex", f"ma-{margin}", *classes])
-    return v.Sheet(class_=class_, style_=style_flat, elevation=0, children=children)
+    return _layout_container(class_=class_, style_=style_flat, children=children, margin=margin)
 
 
 @solara.component
@@ -303,7 +319,7 @@ def Column(
     style_flat = solara.util._flatten_style(style)
     style_flat = f"flex-direction: column; align-items: {align}; row-gap: {gap};" + style_flat + ";"
     class_ = _combine_classes(["d-flex", f"ma-{margin}", *classes])
-    return v.Sheet(class_=class_, style_=style_flat, elevation=0, children=children)
+    return _layout_container(class_=class_, style_=style_flat, children=children, margin=margin)
 
 
 @solara.component
@@ -325,7 +341,7 @@ def Padding(size, children=[], grow=True):
     style = "flex-direction: row;"
     if grow:
         style += "flex-grow: 1;"
-    return v.Sheet(class_=f"pa-{size}", style_=style, elevation=0, children=children)
+    return _layout_container(class_=f"pa-{size}", style_=style, children=children, padding=size)
 
 
 @solara.component

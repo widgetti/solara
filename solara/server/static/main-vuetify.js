@@ -15,7 +15,11 @@ var jupyterWidgetMountPoint = {
         requestWidget(this.mountId)
             .then(async widgetView => {
                 const model = widgetView.model;
-                if (['VuetifyView', 'VuetifyTemplateView'].includes(model.get('_view_name'))) {
+                if (
+                    ['VuetifyView', 'VuetifyTemplateView'].includes(model.get('_view_name')) ||
+                    (model.get('_view_name') === 'VueView' &&
+                        (typeof widgetView.vueComponent === 'function' || typeof widgetView.vueRender === 'function'))
+                ) {
                     if (Vue.h && ['VueTemplateModel', 'VuetifyTemplateModel', 'HtmlModel'].includes(model.get('_model_name'))) {
                         await registerVueComponents(this, widgetView);
                     }
@@ -66,7 +70,11 @@ async function registerVueComponents(vueComponent, widgetView) {
     await loadWidgetModule('jupyter-vue', jupyterVue =>
         jupyterVue.addApp(app, widgetView.model.widget_manager)
     );
-    if (widgetView.model.get('_view_module') === 'jupyter-vuetify') {
+    if (
+        widgetView.model.get('_view_module') === 'jupyter-vuetify' &&
+        !(window.solara && window.solara.vuetifyLoading === 'off') &&
+        (requirejs.defined('jupyter-vuetify') || !(window.solara && window.solara.vuetifyLoading && window.solara.vuetifyLoading !== 'eager' && typeof window.Vuetify === 'undefined'))
+    ) {
         await loadWidgetModule('jupyter-vuetify', jupyterVuetify =>
             jupyterVuetify.addApp(app)
         );
@@ -224,13 +232,17 @@ function installSolaraBatchDecoder(kernel) {
     };
 }
 
+function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
 function injectDebugMessageInterceptor(kernel) {
     const _original_handle_message = kernel._handleMessage.bind(kernel)
     kernel._handleMessage = ((msg) => {
         if (msg.msg_type === 'error') {
             app.$data.solaraDebugMessages.push({
                 cell: '_',
-                traceback: msg.content.traceback.map(line => ansiSpan(_.escape(line)))
+                traceback: msg.content.traceback.map(line => ansiSpan(escapeHtml(line)))
             });
         } else if (msg.msg_type === 'stream' && (msg.content['name'] === 'stdout' || msg.content['name'] === 'stderr')) {
             app.$data.solaraDebugMessages.push({
@@ -278,7 +290,28 @@ async function solaraInit(mountId, appName) {
     console.log('solara init', mountId, appName);
     mountId = mountId || 'content';
     define("vue", [], () => Vue);
-    define("vuetify", [], () => Vuetify);
+    if (typeof Vuetify !== "undefined") {
+        define("vuetify", [], () => Vuetify);
+    } else if (
+        window.solara &&
+        typeof window.solara.ensureVuetify === "function" &&
+        window.solara.WidgetManager &&
+        typeof window.solara.WidgetManager.registerLazyAmd === "function"
+    ) {
+        window.solara.WidgetManager.registerLazyAmd("vuetify", async () => {
+            await window.solara.ensureVuetify('AMD module "vuetify"');
+            return window.Vuetify;
+        });
+        window.solara.WidgetManager.registerLazyAmd("solara-vuetify-plugin", async () => {
+            await window.solara.ensureVuetify('AMD module "solara-vuetify-plugin"');
+            return { vuetifyPlugin: window.vuetifyPlugin };
+        });
+        if (window.solara.vuetifyLoading === "off") {
+            window.solara.WidgetManager.registerLazyAmd("jupyter-vuetify", async () => {
+                await window.solara.ensureVuetify('AMD module "jupyter-vuetify"');
+            });
+        }
+    }
     if (typeof vuetifyPlugin !== "undefined") {
         define("solara-vuetify-plugin", [], () => ({ vuetifyPlugin }));
     }

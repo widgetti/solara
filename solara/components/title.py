@@ -1,6 +1,6 @@
 from typing import Callable, Dict, Optional, Tuple, cast
 
-import ipyvuetify as vy
+import ipyvue
 import reacton.core
 import traitlets
 
@@ -8,7 +8,7 @@ import solara
 import solara.lab
 
 
-class TitleWidget(vy.VuetifyTemplate):
+class TitleWidget(ipyvue.VueTemplate):
     template_file = (__file__, "title.vue")
     title = traitlets.Unicode().tag(sync=True)
     level = traitlets.Int().tag(sync=True)

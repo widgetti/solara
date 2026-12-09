@@ -2,14 +2,14 @@ import asyncio
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Coroutine, List, Optional, Union, cast
 
-import ipyvuetify as vy
+import ipyvue
 import ipywidgets as widgets
 import traitlets
 
 import solara
 
 
-class FileDownloadWidget(vy.VuetifyTemplate):
+class FileDownloadWidget(ipyvue.VueTemplate):
     template_file = (__file__, "download.vue")
     children = traitlets.List(cast(List[solara.Element], [])).tag(sync=True, **widgets.widget_serialization)
     filename = traitlets.Unicode().tag(sync=True)

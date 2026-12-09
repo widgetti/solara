@@ -137,12 +137,22 @@ def RoutingProvider(children: List[reacton.core.Element] = [], routes: List[sola
     if solara.checks.should_perform_solara_check():
         children = [solara.checks.SolaraCheck(), *children]
 
-    main = solara.VBox(
-        children=[
-            nav,
-            *children,
-        ]
-    )
+    server_settings = getattr(getattr(getattr(solara, "server", None), "settings", None), "server", None)
+    if server_settings is not None and server_settings.frontend_runtime == "lite" and server_settings.vuetify_loading != "eager":
+        main = solara.Div(
+            style={"display": "flex", "flex-direction": "column", "align-items": "stretch", "flex-grow": "1"},
+            children=[
+                nav,
+                *children,
+            ],
+        )
+    else:
+        main = solara.VBox(
+            children=[
+                nav,
+                *children,
+            ]
+        )
 
     return main
 

@@ -1,12 +1,12 @@
 from typing import Callable
 
-import ipyvuetify
+import ipyvue
 import traitlets
 
 import solara
 
 
-class MarkdownEditorWidget(ipyvuetify.VuetifyTemplate):
+class MarkdownEditorWidget(ipyvue.VueTemplate):
     template_file = (__file__, "markdown_editor.vue")
 
     value = traitlets.Unicode("").tag(sync=True)

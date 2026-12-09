@@ -255,6 +255,18 @@ class Server(BaseSettings):
     # (when unset, each process falls back to an ephemeral key and cross-worker
     # requests return 404). Requires ipyvue with template_url support.
     vue_templates_http: bool = False
+    # opt-in lightweight browser runtime replacing JupyterLabManager, @jupyterlab/services,
+    # Backbone, Underscore, jQuery, Lumino, and require.js with a ~20 KB runtime that
+    # lazy-loads classic ipywidgets and KaTeX on demand (SOLARA_SERVER_FRONTEND_RUNTIME).
+    # Supported values: "default", "lite" (ipywidgets 8 only).
+    frontend_runtime: str = "default"
+    # how the lite frontend loads the split Vuetify JS and CSS chunk
+    # (SOLARA_SERVER_VUETIFY_LOADING). Only takes effect when frontend_runtime == "lite".
+    # "eager" (default): load lite.vuetify.{min.js,min.css} in parallel with the core bundle.
+    # "prefetch": mount with a plain HTML shell and emit <link rel="prefetch"> for Vuetify.
+    # "lazy": mount with a plain HTML shell and load Vuetify only if jupyter-vuetify mounts.
+    # "off": mount with a plain HTML shell and refuse to load Vuetify JS, CSS, or jupyter-vuetify.
+    vuetify_loading: str = "eager"
 
     class Config:
         env_prefix = "solara_server_"
@@ -317,6 +329,12 @@ solara.util.parse_timedelta(kernel.cull_timeout)
 VALID_WIDGET_BACKENDS = ("default", "fast")
 if server.widget_backend not in VALID_WIDGET_BACKENDS:
     raise ValueError(f"Unknown SOLARA_SERVER_WIDGET_BACKEND={server.widget_backend!r}; expected one of {VALID_WIDGET_BACKENDS}")
+VALID_FRONTEND_RUNTIMES = ("default", "lite")
+if server.frontend_runtime not in VALID_FRONTEND_RUNTIMES:
+    raise ValueError(f"Unknown SOLARA_SERVER_FRONTEND_RUNTIME={server.frontend_runtime!r}; expected one of {VALID_FRONTEND_RUNTIMES}")
+VALID_VUETIFY_LOADINGS = ("eager", "prefetch", "lazy", "off")
+if server.vuetify_loading not in VALID_VUETIFY_LOADINGS:
+    raise ValueError(f"Unknown SOLARA_SERVER_VUETIFY_LOADING={server.vuetify_loading!r}; expected one of {VALID_VUETIFY_LOADINGS}")
 if solara.util.parse_size(assets.proxy_cache_max_file_size) < 0:
     raise ValueError("SOLARA_ASSETS_PROXY_CACHE_MAX_FILE_SIZE must be non-negative")
 if solara.util.parse_size(assets.proxy_cache_max_size) < 0:

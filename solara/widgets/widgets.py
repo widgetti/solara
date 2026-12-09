@@ -1,7 +1,7 @@
 import os
 from typing import Dict, List, cast
 
-import ipyvuetify as v
+import ipyvue
 import ipywidgets
 import traitlets
 
@@ -16,7 +16,7 @@ __all__ = [
 ]
 
 
-class VegaLite(v.VuetifyTemplate):
+class VegaLite(ipyvue.VueTemplate):
     template_file = os.path.realpath(os.path.join(os.path.dirname(__file__), "vue/vegalite.vue"))
     spec = traitlets.Dict().tag(sync=True)
     listen_to_click = traitlets.Bool(False).tag(sync=True)
@@ -41,12 +41,12 @@ class VegaLite(v.VuetifyTemplate):
             return solara.settings.assets.cdn.rstrip("/")
 
 
-class Navigator(v.VuetifyTemplate):
+class Navigator(ipyvue.VueTemplate):
     template_file = os.path.realpath(os.path.join(os.path.dirname(__file__), "vue/navigator.vue"))
     location = traitlets.Unicode(None, allow_none=True).tag(sync=True)
 
 
-class GridLayout(v.VuetifyTemplate):
+class GridLayout(ipyvue.VueTemplate):
     template_file = os.path.join(os.path.dirname(__file__), "vue/gridlayout_v3.vue" if IPYVUETIFY_V3 else "vue/gridlayout.vue")
     gridlayout_loaded = traitlets.Bool(False).tag(sync=True)
     items = traitlets.Union([traitlets.List(), traitlets.Dict()], default_value=[]).tag(sync=True, **ipywidgets.widget_serialization)
@@ -70,7 +70,7 @@ class GridLayout(v.VuetifyTemplate):
             return solara.settings.assets.cdn.rstrip("/")
 
 
-class HTML(v.VuetifyTemplate):
+class HTML(ipyvue.VueTemplate):
     template_file = os.path.realpath(os.path.join(os.path.dirname(__file__), "vue/html.vue"))
     tag = traitlets.Unicode("div").tag(sync=True)
     attributes = traitlets.Dict().tag(sync=True)

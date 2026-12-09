@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple, Union, cast
 
 import ipyvue
-import ipyvuetify as v
 import traitlets
 
 try:
@@ -196,7 +195,7 @@ def _release_style_template(css_hash: Optional[str], template: Any, store: Optio
         template.close()
 
 
-class _StyleWidget(v.VuetifyTemplate):
+class _StyleWidget(ipyvue.VueTemplate):
     # Non-synced traits (no .tag(sync=True)): never serialized over WebSocket.
     # Resolved into a shared per-kernel ipyvue.Template inside __init__, so discarded
     # renders never allocate Template widgets and eviction can never race a pending render.
