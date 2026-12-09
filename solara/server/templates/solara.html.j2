@@ -17,21 +17,36 @@
     {% if 'jupyter-vue/extension' in resources.nbextensions -%}
     <link rel="preload" as="script" href="{{jupyter_root_path.rstrip('/')}}/nbextensions/jupyter-vue/nodeps.js{% if resources.nbextensions_hashes.get('jupyter-vue/extension') %}?{{ resources.nbextensions_hashes['jupyter-vue/extension'] }}{% endif %}" />
     {% endif -%}
-    {% if 'jupyter-vuetify/extension' in resources.nbextensions -%}
-    <link rel="preload" as="script" href="{{jupyter_root_path.rstrip('/')}}/nbextensions/jupyter-vuetify/nodeps.js{% if resources.nbextensions_hashes.get('jupyter-vuetify/extension') %}?{{ resources.nbextensions_hashes['jupyter-vuetify/extension'] }}{% endif %}" />
+    {% set lite_suffix = '.lite' if lite_frontend else '' -%}
+    {% set vuetify_mode = vuetify_loading | default('eager') if lite_frontend else 'eager' -%}
+    {% set lite_min = '.min' if production else '' -%}
+    {% set vuetify_dist = (cdn ~ '/@widgetti/solara-vuetify3-app@5.2.1/dist') if vue3 == True else (cdn ~ '/@widgetti/solara-vuetify-app@10.1.2/dist') -%}
+    {% set vuetify_css_url = vuetify_dist ~ '/lite.vuetify' ~ lite_min ~ '.css' -%}
+    {% set vuetify_js_url = vuetify_dist ~ '/lite.vuetify' ~ lite_min ~ '.js' -%}
+    {% if 'jupyter-vuetify/extension' in resources.nbextensions and vuetify_mode in ('eager', 'prefetch') -%}
+    <link rel="{{ 'preload' if vuetify_mode == 'eager' else 'prefetch' }}" as="script" href="{{jupyter_root_path.rstrip('/')}}/nbextensions/jupyter-vuetify/nodeps.js{% if resources.nbextensions_hashes.get('jupyter-vuetify/extension') %}?{{ resources.nbextensions_hashes['jupyter-vuetify/extension'] }}{% endif %}" />
     {% endif -%}
     {% block header %}
 
     {{ pre_rendered_css | safe }}
     {% if vue3 == True %}
-    <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/main{{ipywidget_major_version}}.css" rel="stylesheet" class="solara-template-css"></link>
+    <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/main{{ipywidget_major_version}}{{lite_suffix}}.css" rel="stylesheet" class="solara-template-css"></link>
     {% else %}
-    <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/main{{ipywidget_major_version}}.css" rel="stylesheet" class="solara-template-css"></link>
+    <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/main{{ipywidget_major_version}}{{lite_suffix}}.css" rel="stylesheet" class="solara-template-css"></link>
+    {% endif %}
+    {% if lite_frontend and (vuetify_mode == 'eager' or pre_rendered_needs_vuetify_css) %}
+    <link href="{{ vuetify_css_url }}" data-href="lite.vuetify{{ lite_min }}.css" rel="stylesheet" class="solara-template-css"></link>
+    {% elif lite_frontend and vuetify_mode == 'prefetch' %}
+    <link rel="prefetch" as="style" href="{{ vuetify_css_url }}" />
+    <link rel="prefetch" as="script" href="{{ vuetify_js_url }}" />
+    {% endif %}
+    {% if lite_frontend and vuetify_mode == 'prefetch' and pre_rendered_needs_vuetify_css %}
+    <link rel="prefetch" as="script" href="{{ vuetify_js_url }}" />
     {% endif %}
 
 
     {% if assets.fontawesome_enabled == True %}
-    <link rel="stylesheet" href="{{cdn}}{{assets.fontawesome_path}}" type="text/css">
+    <link rel="stylesheet" href="{{cdn}}{{assets.fontawesome_path}}" type="text/css"{% if lite_frontend %} media="print" onload="this.media='all'"{% endif %}>
     {% endif %}
     {{ resources.include_css("/static/highlight.css") }}
     {{ resources.include_css("/static/highlight-dark.css") }}
@@ -158,8 +173,78 @@
         color: #fff
     }
 </style>
+    {% if lite_frontend and vuetify_mode != 'eager' %}
+    <style class="solara-template-css">
+    .solara-shell-progress { position: fixed; top: 0; left: 0; right: 0; height: 4px; background: #1976d2; opacity: 0.7; z-index: 100000; }
+    .solara-shell-alert { position: fixed; top: 0; left: 0; right: 0; z-index: 100003; padding: 12px 16px; background: #fb8c00; color: #fff; font-family: sans-serif; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .solara-shell-alert button { background: #fff; color: #333; border: none; border-radius: 4px; padding: 4px 10px; cursor: pointer; }
+    .solara-shell-overlay { position: fixed; inset: 0; background: rgba(33,33,33,0.8); color: #fff; display: flex; align-items: center; justify-content: center; font-family: sans-serif; z-index: 100002; }
+    .solara-shell-debug { position: fixed; bottom: 8px; right: 8px; z-index: 100003; background: #fff; color: #222; border: 1px solid #ccc; border-radius: 4px; padding: 8px; max-width: 80vw; max-height: 70vh; overflow: auto; }
+    </style>
+    {% endif %}
     {% endblock header %}
 </head>
+{% if lite_frontend and vuetify_mode != 'eager' -%}
+{% raw -%}
+<script type="x-template" id="vue-app-template" style="display: none">
+    <div id="app" :key="forceUpdateTrigger" :class="['v-application', 'v-application--is-ltr', dark ? 'theme--dark' : 'theme--light', (vue3 && vuetifyReady) ? (dark ? 'v-theme--dark' : 'v-theme--light') : '', (vue3 && vuetifyReady) ? 'v-layout v-layout--full-height v-locale--is-ltr' : '', loadingPage ? 'solara-page-loading' : '']" data-app="true">
+        <solara-vuetify-layout-provider v-if="vue3 && vuetifyReady"></solara-vuetify-layout-provider>
+        <div :class="vue3 ? 'v-application__wrap' : 'v-application--wrap'">
+            <div v-if="kernelBusyLong && isMounted && disconnectStage === 'none'" class="solara-shell-progress"></div>
+            <div v-if="disconnectStage === 'subtle' && !remounting" class="solara-disconnect-indicator" role="status" aria-live="polite">
+                <div class="solara-disconnect-bar">
+                    <div class="solara-disconnect-bar-fill"></div>
+                </div>
+                <div class="solara-disconnect-pill">
+                    <span class="solara-disconnect-dot" aria-hidden="true"></span>
+                    <span>Reconnecting…</span>
+                </div>
+            </div>
+            <div v-if="needsRefresh || cancelAutoRefresh" class="solara-shell-alert">
+                <span>Could not restore session. Please refresh the page.</span>
+                <span>
+                    <button type="button" @click="reload()">Refresh now</button>
+                    <button type="button" @click="setCancelAutoRefresh()">Cancel</button>
+                </span>
+            </div>
+            <div v-if="loading" id="loader-container">
+                <div id="loader" class="solara-loader">
+                    <div id="sun-spinner-container">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="65" height="65" viewBox="0 0 65 65" fill="none">
+                            <path id="sun-spinner1" style="transform-origin: center;" d="M57.11 30.64L61.47 17.87L48.7 13.51L42.76 1.39999L30.65 7.34999L17.87 2.97999L13.51 15.75L1.40002 21.7L7.35002 33.81L2.99002 46.58L15.76 50.94L21.71 63.06L33.82 57.11L46.59 61.47L50.95 48.7L63.06 42.75L57.11 30.64ZM54.26 34.39L34.39 54.26C33.19 55.46 31.25 55.46 30.05 54.26L10.2 34.4C9.00002 33.2 9.00002 31.26 10.2 30.07L30.06 10.2C31.26 8.99999 33.2 8.99999 34.4 10.2L54.27 30.07C55.47 31.27 55.47 33.21 54.27 34.4L54.26 34.39Z" fill="#FFCF64"></path>
+                            <path id="sun-spinner2" style="transform-origin: center;" d="M53.62 19.42L51.65 6.07L38.3 8.04L27.46 0L19.42 10.84L6.07 12.82L8.04 26.17L0 37L10.84 45.04L12.81 58.39L26.16 56.42L37 64.46L45.04 53.62L58.39 51.64L56.42 38.29L64.46 27.45L53.62 19.4V19.42ZM52.8 24.06L44.24 50.82C43.72 52.43 42 53.32 40.39 52.81L13.63 44.25C12.02 43.74 11.13 42.01 11.64 40.4L20.21 13.64C20.72 12.03 22.45 11.14 24.06 11.65L50.82 20.21C52.43 20.72 53.32 22.45 52.81 24.06H52.8Z" fill="#FF8C3E"></path>
+                        </svg>
+                    </div>
+                    <h1>{{ loading_text }}</h1>
+                </div>
+            </div>
+            <div v-else>
+                <jupyter-widget-mount-point v-if="!remounting" :key="remountKey" mount-id="solara-main">
+                    A widget with mount-id="solara-main" should go here
+                </jupyter-widget-mount-point>
+                <div v-if="showBanner" style="position: absolute; right: 0px; bottom: 0px; padding: 10px;">
+                    <b>This website runs on <a href="https://solara.dev">Solara</a></b>
+                </div>
+            </div>
+            <div v-if="disconnectStage === 'overlay'" class="solara-shell-overlay">
+                Server disconnected.
+            </div>
+            <div v-if="remounting" class="solara-shell-overlay" style="z-index: 100001;">
+                Restoring session…
+            </div>
+            <details v-if="debug && solaraDebugMessages && solaraDebugMessages.length" class="solara-shell-debug">
+                <summary style="color: red; cursor: pointer;">{{ solaraDebugMessages.length }} debug message(s)</summary>
+                <div v-for="message in solaraDebugMessages" :key="message.cell">
+                    <pre v-if="message.traceback" v-html="message.traceback"></pre>
+                    <pre v-else>{{ message.text }}</pre>
+                </div>
+                <button type="button" @click="solaraDebugMessages = []">Clear messages</button>
+            </details>
+        </div>
+    </div>
+</script>
+{% endraw -%}
+{% else -%}
 {% raw -%}
 <script type="x-template" id="vue-app-template" style="display: none">
     <v-app :key="forceUpdateTrigger" :class="loadingPage ? 'solara-page-loading' : ''">
@@ -301,6 +386,7 @@
     </v-app>
 </script>
 {% endraw -%}
+{% endif -%}
 
 <body data-base-url="{{root_path}}/jupyter/">
     {% if perform_check %}
@@ -372,19 +458,22 @@
         changeThemeCSS(inDarkMode() ? 'dark' : 'light');
     </script>
     {% if vue3 == True %}
-        <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/fonts.css" rel="stylesheet"></link>
+        <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/fonts.css" rel="stylesheet"{% if lite_frontend %} media="print" onload="this.media='all'" fetchpriority="low"{% endif %}></link>
         {% if production %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/solara-vuetify-app{{ipywidget_major_version}}.min.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/solara-vuetify-app{{ipywidget_major_version}}{{lite_suffix}}.min.js"></script>
         {% else %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/solara-vuetify-app{{ipywidget_major_version}}.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/solara-vuetify-app{{ipywidget_major_version}}{{lite_suffix}}.js"></script>
         {% endif %}
     {% else %}
-        <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/fonts.css" rel="stylesheet" fetchpriority="low"></link>
+        <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/fonts.css" rel="stylesheet"{% if lite_frontend %} media="print" onload="this.media='all'"{% endif %} fetchpriority="low"></link>
         {% if production %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/solara-vuetify-app{{ipywidget_major_version}}.min.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/solara-vuetify-app{{ipywidget_major_version}}{{lite_suffix}}.min.js"></script>
         {% else %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/solara-vuetify-app{{ipywidget_major_version}}.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/solara-vuetify-app{{ipywidget_major_version}}{{lite_suffix}}.js"></script>
         {% endif %}
+    {% endif %}
+    {% if lite_frontend and vuetify_mode == 'eager' %}
+        <script src="{{ vuetify_js_url }}"></script>
     {% endif %}
     <script>
         solara.rootPath = {{ root_path | tojson | safe}};
@@ -406,8 +495,12 @@
 
     {{ resources.include_js("/static/assets/custom.js") }}
 
+    {% if not lite_frontend %}
     <script src="{{cdn}}/requirejs@2.3.6/require.js" crossorigin="anonymous">
     </script>
+    {% else %}
+    <script>window.solara.WidgetManager.installAmd && window.solara.WidgetManager.installAmd();</script>
+    {% endif %}
     {{ resources.include_js("/static/main-vuetify.js") }}
     {{ resources.include_js("/static/ansi.js") }}
 
@@ -449,20 +542,37 @@
             mounted() {
                 document.querySelector('#app').removeAttribute("style");
                 const setVuetifyTheme = (dark) => {
-                    if (Vue.version.startsWith('3')) {
-                        const name = this.$vuetify.theme.global.name;
-                        if (name && typeof name === 'object') {
+                    this.dark = dark;
+                    const v3Theme =
+                        Vue.version.startsWith('3') &&
+                        ((this.$vuetify && this.$vuetify.theme) || (window.vuetifyPlugin && window.vuetifyPlugin.theme));
+                    if (v3Theme) {
+                        const name = v3Theme.global ? v3Theme.global.name : v3Theme.name;
+                        if (name && typeof name === 'object' && 'value' in name) {
                             name.value = dark ? 'dark' : 'light';
-                        } else {
-                            this.$vuetify.theme.global.name = dark ? 'dark' : 'light';
+                        } else if (v3Theme.global) {
+                            v3Theme.global.name = dark ? 'dark' : 'light';
                         }
-                    } else {
+                        changeThemeCSS(dark ? 'dark' : 'light');
+                    } else if (this.$vuetify && this.$vuetify.theme) {
                         this.$vuetify.theme.dark = dark;
+                        changeThemeCSS(dark ? 'dark' : 'light');
+                    } else {
+                        changeThemeCSS(dark ? 'dark' : 'light');
+                    }
+                    const appEl = document.getElementById('app');
+                    if (appEl) {
+                        appEl.classList.toggle('theme--dark', dark);
+                        appEl.classList.toggle('theme--light', !dark);
                     }
                 };
+                this._setVuetifyTheme = setVuetifyTheme;
                 setVuetifyTheme(inDarkMode());
                 // listen to change in preferred color scheme (e.g if choosing dark in OSX)
                 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', event => {
+                    if (window.solara && typeof window.solara._explicitThemeDark === 'boolean') {
+                        return;
+                    }
                     setVuetifyTheme(inDarkMode());
                 });
                 document.getElementById('pre-render-theme').remove();
@@ -619,6 +729,8 @@
                     solaraDebugMessages: [],
                     outputMessages: [],
                     theme: theme,
+                    dark: inDarkMode(),
+                    vuetifyReady: false,
                     vue3: Vue.version.startsWith('3'),
                     debug: debug,
                     connectionStatus: null,
@@ -645,6 +757,121 @@
         const vuetifyThemesV2 = Object.fromEntries(
             Object.entries(vuetifyThemes || {}).map(([name, theme]) => [name, theme.colors || theme])
         );
+        {% if lite_frontend %}
+        window.solara.vuetifyLoading = {{ vuetify_mode | tojson | safe }};
+        var app;
+        var vue3App;
+        let vuetifyAttached = false;
+        let ensureVuetifyPromise = null;
+        function setVuetifyRecursive(vm, framework) {
+            if (!vm) return;
+            vm.$vuetify = framework;
+            if (vm.$children) {
+                for (let i = 0; i < vm.$children.length; i++) {
+                    setVuetifyRecursive(vm.$children[i], framework);
+                }
+            }
+        }
+        {% if vuetify_mode == 'off' %}
+        const vuetifyDisabledError = (reason) => new Error(
+            reason
+                ? `Vuetify loading is disabled (SOLARA_SERVER_VUETIFY_LOADING=off): requested by ${reason}`
+                : 'Vuetify loading is disabled (SOLARA_SERVER_VUETIFY_LOADING=off)'
+        );
+        window.solara.loadVuetify = function (reason) {
+            return Promise.reject(vuetifyDisabledError(reason));
+        };
+        window.solara.ensureVuetify = function (reason) {
+            return Promise.reject(vuetifyDisabledError(reason));
+        };
+        {% else %}
+        window.solara.ensureVuetify = function () {
+            if (!ensureVuetifyPromise) {
+                ensureVuetifyPromise = window.solara.loadVuetify().then(async () => {
+                    if (!vuetifyAttached) {
+                        const isDark = app && typeof app.dark === 'boolean' ? app.dark : inDarkMode();
+                        if (window.solara.WidgetManager && typeof window.solara.WidgetManager.applyBufferedThemeColors === 'function') {
+                            window.solara.WidgetManager.applyBufferedThemeColors();
+                        }
+                        if (vue3) {
+                            if (vue3App && window.vuetifyPlugin) {
+                                vue3App.use(window.vuetifyPlugin);
+                                if (typeof window.solara.registerVuetifyLayoutProvider === 'function') {
+                                    window.solara.registerVuetifyLayoutProvider(vue3App);
+                                }
+                                vuetifyAttached = true;
+                                if (app) {
+                                    app.vuetifyReady = true;
+                                    if (typeof Vue.nextTick === 'function') {
+                                        await Vue.nextTick();
+                                    }
+                                }
+                            }
+                        } else if (app) {
+                            const vuetifyThemesNow = Object.fromEntries(
+                                Object.entries(vuetifyThemes || {}).map(([name, t]) => [name, t.colors || t])
+                            );
+                            const vuetifyInstance = new window.Vuetify({
+                                theme: {
+                                    dark: isDark,
+                                    themes: vuetifyThemesNow,
+                                },
+                            });
+                            app.$options.vuetify = vuetifyInstance;
+                            vuetifyInstance.init(app, app.$options.ssrContext);
+                            const framework = Vue.observable(vuetifyInstance.framework);
+                            setVuetifyRecursive(app, framework);
+                            vuetifyAttached = true;
+                        }
+                        if (window.solara.WidgetManager && typeof window.solara.WidgetManager.applyBufferedThemeColors === 'function') {
+                            window.solara.WidgetManager.applyBufferedThemeColors();
+                        }
+                        if (app && app._setVuetifyTheme) {
+                            app._setVuetifyTheme(isDark);
+                        }
+                    }
+                    return window.Vuetify;
+                }).catch((err) => {
+                    ensureVuetifyPromise = null;
+                    throw err;
+                });
+            }
+            return ensureVuetifyPromise;
+        };
+        {% endif %}
+        function mountAppWithVuetify() {
+            if (vue3) {
+                vue3App = Vue.createApp(appComponent)
+                    .use(window.vuetifyPlugin)
+                    .component("jupyter-widget-mount-point", jupyterWidgetMountPoint);
+                vuetifyAttached = true;
+                app = vue3App.mount('#app');
+            } else {
+                Vue.component('jupyter-widget-mount-point', jupyterWidgetMountPoint);
+                Vue.use(window.Vuetify);
+                vuetifyAttached = true;
+                app = new Vue({
+                    vuetify: new window.Vuetify({
+                        theme: {
+                            dark: inDarkMode(),
+                            themes: vuetifyThemesV2,
+                        },
+                    }),
+                    ...appComponent,
+                });
+            }
+        }
+        {% if vuetify_mode != 'eager' %}
+        if (vue3) {
+            vue3App = Vue.createApp(appComponent)
+                .component("jupyter-widget-mount-point", jupyterWidgetMountPoint);
+            app = vue3App.mount('#app');
+        } else {
+            Vue.component('jupyter-widget-mount-point', jupyterWidgetMountPoint);
+            app = new Vue({ ...appComponent });
+        }
+        {% endif %}
+        {% else %}
         if(vue3) {
             var app = Vue.createApp(appComponent).use(vuetifyPlugin)
                 .component("jupyter-widget-mount-point", jupyterWidgetMountPoint)
@@ -663,6 +890,7 @@
                 ...appComponent,
             });
         }
+        {% endif %}
         // Loading classic notebook extensions.
         {% if 'jupyter-vuetify/extension' in resources.nbextensions -%}
         window.enable_nbextensions = true;
@@ -676,7 +904,7 @@
                         {% if 'jupyter-vue/extension' in resources.nbextensions -%}
         'jupyter-vue': 'nbextensions/jupyter-vue/nodeps',
             {% endif -%}
-        {% if 'jupyter-vuetify/extension' in resources.nbextensions -%}
+        {% if 'jupyter-vuetify/extension' in resources.nbextensions and vuetify_mode != 'off' -%}
         'jupyter-vuetify': 'nbextensions/jupyter-vuetify/nodeps',
             {% endif -%}
                     },
@@ -702,15 +930,28 @@
                     }
                 },
             });
-        requirejs([
-            {% for ext in resources.nbextensions if ext != 'jupyter-vuetify/extension' and ext != 'jupyter-vue/extension' -%}
-        {{ (jupyter_root_path ~ "/nbextensions/" ~ ext ~ ".js") | tojson | safe }},
-            {% endfor %}
-        ]);
+        window.solara.nbextensionsReady = new Promise((resolve) => {
+            requirejs([
+                {% for ext in resources.nbextensions if ext != 'jupyter-vuetify/extension' and ext != 'jupyter-vue/extension' -%}
+            {{ (jupyter_root_path ~ "/nbextensions/" ~ ext ~ ".js") | tojson | safe }},
+                {% endfor %}
+            ], () => resolve(), (err) => {
+                console.error(err);
+                resolve();
+            });
+        });
         (async function () {
-            await Promise.all([
-                solaraInit('solara-main')
-            ]);
+            try {
+                {% if lite_frontend and vuetify_mode == 'eager' %}
+                await window.solara.loadVuetify();
+                mountAppWithVuetify();
+                {% endif %}
+                await Promise.all([
+                    solaraInit('solara-main')
+                ]);
+            } catch (err) {
+                console.error('Solara frontend initialization failed:', err);
+            }
         })();
 
     </script>

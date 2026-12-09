@@ -3,6 +3,7 @@ import pytest
 pytest.importorskip("vaex")
 from pathlib import Path
 
+import ipyvue
 import ipyvuetify as v
 import ipywidgets as widgets
 
@@ -189,7 +190,7 @@ def test_routes_directory():
     nav.location = "/some-markdown"
     title = rc._find(TitleWidget).widget
     assert "Some Markdown" == title.title
-    template = rc._find(v.VuetifyTemplate)[-1].widget
+    template = rc._find(ipyvue.VueTemplate)[-1].widget
     assert "renders to highlighted Python code" in template.html
 
     nav.location = "/some-other-python-script"
@@ -241,7 +242,7 @@ def test_routes_regular_widgets():
     container, rc = solara.render(solara_context, handle_error=False)
     nav = rc.find(solara.widgets.Navigator).widget
 
-    html = rc.find(v.VuetifyTemplate)[-1].widget
+    html = rc.find(ipyvue.VueTemplate)[-1].widget
     assert "regular ipywidget" in html.html
 
     nav.location = "/views"

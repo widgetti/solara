@@ -15,6 +15,7 @@ import ipykernel
 import ipyvue
 import ipywidgets
 import jinja2
+import re
 import requests
 import solara
 import solara.routing
@@ -406,6 +407,9 @@ def process_kernel_messages(kernel: Kernel, msg: Dict) -> bool:
         return False
 
 
+_warned_lite_ipywidgets_fallback = False
+
+
 def asset_directories():
     application = [app.directory.parent / "assets" for app in app.apps.values()]
     extra_paths = settings.assets.extra_paths()
@@ -555,6 +559,15 @@ def read_root(
     if jupyter_root_path is None:
         jupyter_root_path = f"{root_path}/jupyter"
 
+    global _warned_lite_ipywidgets_fallback
+    lite_frontend = settings.server.frontend_runtime == "lite" and ipywidgets_major == 8
+    if settings.server.frontend_runtime == "lite" and ipywidgets_major != 8 and not _warned_lite_ipywidgets_fallback:
+        _warned_lite_ipywidgets_fallback = True
+        logger.warning(
+            "SOLARA_SERVER_FRONTEND_RUNTIME='lite' requires ipywidgets 8 (found %s); falling back to default frontend.",
+            ipywidgets_major,
+        )
+
     render_settings = {
         "title": title,
         "path": path,
@@ -573,6 +586,11 @@ def read_root(
         "assets": settings.assets.dict(),
         "cdn": cdn,
         "ipywidget_major_version": ipywidgets_major,
+        "lite_frontend": lite_frontend,
+        "vuetify_loading": settings.server.vuetify_loading if lite_frontend else "eager",
+        "pre_rendered_needs_vuetify_css": bool(
+            lite_frontend and settings.server.vuetify_loading in ("prefetch", "lazy") and pre_rendered_html and re.search(r"\bv-[a-z]", pre_rendered_html)
+        ),
         "solara_version": solara.__version__,
         "platform": settings.main.platform,
         "vue3": vue3,

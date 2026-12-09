@@ -135,6 +135,37 @@ You can control the proxy with these environment variables:
 * `SOLARA_ASSETS_PROXY_CACHE_MAX_SIZE`: Maximum total size of `proxy_cache_dir` (default `256MB`).
   When the cache exceeds this limit, the server removes the least recently used cached files; preinstalled files in `solara-assets2` are never removed.
 
+## Frontend runtime (`lite`)
+
+Solara includes an opt-in lightweight ipywidgets 8 frontend runtime that reduces initial JavaScript transfer and startup execution time.
+You can enable it with `SOLARA_SERVER_FRONTEND_RUNTIME`:
+
+```bash
+$ SOLARA_SERVER_FRONTEND_RUNTIME=lite solara run app.py --production
+```
+
+* `SOLARA_SERVER_FRONTEND_RUNTIME`: Set to `lite` (default `default`) to load the lightweight ipywidgets 8 runtime instead of the full JupyterLab widget manager bundle.
+  The `lite` bundle omits RequireJS, Backbone, jQuery, Underscore/lodash, Lumino, `@jupyterlab/services`, and classic `@jupyter-widgets/controls` from the initial load.
+  Classic ipywidgets, `Output` widgets, and KaTeX load on demand in separate chunks when a page uses them.
+  On ipywidgets 7, `lite` logs a one-time warning and falls back to `default`.
+* `SOLARA_SERVER_VUETIFY_LOADING`: Controls how Vuetify JS and CSS (`lite.vuetify[.min].{js,css}`) load when `SOLARA_SERVER_FRONTEND_RUNTIME=lite` is active.
+  Accepted values are:
+  * `eager` (default): Loads Vuetify JS and CSS upfront and uses the standard Vuetify page shell.
+  * `prefetch`: Hints the browser to prefetch the Vuetify JS and CSS chunks in the background and loads them when a Vuetify widget or template is mounted.
+  * `lazy`: Downloads zero Vuetify JS, Vuetify CSS, and `jupyter-vuetify` until the app mounts an `ipyvuetify` component or `VuetifyTemplate` (such as `@solara.component_vue(..., vuetify=True)`).
+  * `off`: Refuses to load Vuetify JS, Vuetify CSS, and `jupyter-vuetify` (including on pre-rendered SSG pages), and rejects with an error if an `ipyvuetify` component or `VuetifyTemplate` tries to load.
+    Use `ipyvue.VueTemplate` or `@solara.component_vue(..., vuetify=False)` for Vuetify-free Vue components.
+
+```bash
+$ SOLARA_SERVER_FRONTEND_RUNTIME=lite SOLARA_SERVER_VUETIFY_LOADING=lazy solara run app.py --production
+```
+
+In `prefetch`, `lazy`, and `off` modes, Solara mounts a plain-HTML page shell instead of Vuetify chrome for transient states (top busy bar, disconnect indicator and overlay, session refresh banner, and debug drawer) so the page does not need Vuetify on startup.
+`solara.Row`, `solara.Column`, `solara.VBox`, `solara.HBox`, `solara.Padding`, and the router wrapper render plain HTML containers instead of `v.Sheet`.
+In `off` mode, a bare `solara.AppLayout` (with no app bar, sidebar, or fullscreen wrapper) also renders a plain `<main>` container instead of `v.Content`/`v.Main`; in `lazy` or `prefetch` mode, define a custom `Layout` component (for example `solara.Div(children=children)`) to avoid mounting `AppLayout` on startup.
+In `prefetch` and `lazy` modes, if a page has pre-rendered SSG HTML containing Vuetify classes, Solara still includes the Vuetify stylesheet upfront so pre-rendered content stays styled.
+You can also configure both options in Python via `solara.server.settings.server.frontend_runtime` and `solara.server.settings.server.vuetify_loading`.
+
 ## Telemetry
 
 Solara uses Mixpanel to collect usage of the solara server. We track when a server is started, stopped and a daily report of the number of unique users and connections made. To opt out of mixpanel telemetry, either:

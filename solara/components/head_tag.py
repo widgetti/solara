@@ -1,12 +1,12 @@
 from typing import Optional
 
-import ipyvuetify as vy
+import ipyvue
 import reacton.core
 import solara
 import traitlets
 
 
-class HeadTagWidget(vy.VuetifyTemplate):
+class HeadTagWidget(ipyvue.VueTemplate):
     template_file = (__file__, "head_tag.vue")
     tagname = traitlets.Unicode().tag(sync=True)
     key = traitlets.Unicode(None, allow_none=True).tag(sync=True)

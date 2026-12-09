@@ -3,7 +3,7 @@ import os
 from functools import reduce
 from typing import Any, Callable, Dict, List, NoReturn
 
-import ipyvuetify as v
+import ipyvue
 
 try:
     import numpy as np
@@ -19,7 +19,7 @@ from solara.lab.hooks.dataframe import use_df_column_names
 cardheight = "100%"
 
 
-class PivotTableWidget(v.VuetifyTemplate):
+class PivotTableWidget(ipyvue.VueTemplate):
     template_file = os.path.realpath(os.path.join(os.path.dirname(__file__), "pivot_table.vue"))
     d = traitlets.Dict(default_value={"no": "data"}).tag(sync=True)
     selected = traitlets.Dict(default_value={}).tag(sync=True)

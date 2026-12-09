@@ -50,12 +50,16 @@ jobs:
           path: |
             packages/solara-vuetify-app/dist
             packages/solara-vuetify3-app/dist
-          key: ${{ runner.os }}-js-bundle-${{ hashFiles('packages/solara-vuetify-app/**', 'packages/solara-vuetify3-app/**', 'packages/solara-widget-manager/**', 'packages/solara-widget-manager8/src/**') }}
+          key: ${{ runner.os }}-js-bundle-${{ hashFiles('packages/solara-vuetify-app/**', 'packages/solara-vuetify3-app/**', 'packages/solara-widget-manager/**', 'packages/solara-widget-manager8/src/**', 'packages/solara-widget-manager8/lite/**') }}
 
       - uses: actions/setup-node@v6
         if: steps.cache-js-bundle-v2.outputs.cache-hit != 'true'
         with:
           node-version: 20
+
+      - name: Run lite frontend JS unit tests
+        if: steps.cache-js-bundle-v2.outputs.cache-hit != 'true'
+        run: node --test packages/solara-widget-manager8/lite/lite.test.mjs
 
       - name: Build solara widget manager
         if: steps.cache-js-bundle-v2.outputs.cache-hit != 'true'

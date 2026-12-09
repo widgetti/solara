@@ -10,6 +10,7 @@ import urllib.parse
 import warnings
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union, cast
 
+import ipyvue
 import ipyvuetify as v
 import reacton.core
 import traitlets
@@ -249,7 +250,7 @@ def _prepare_html_and_widgets(raw_html: str, created_widget_ids: Sequence[str], 
     return cleaned_html, active_widgets
 
 
-class MarkdownWidget(v.VuetifyTemplate):
+class MarkdownWidget(ipyvue.VueTemplate):
     template_file = (__file__, "markdown.vue")
     html = traitlets.Unicode("").tag(sync=True)
     widgets = traitlets.List(default_value=cast(List[Dict[str, str]], [])).tag(sync=True)

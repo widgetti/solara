@@ -1,8 +1,8 @@
-import ipyvuetify as vy
+import ipyvue
 import solara
 
 
-class CodeHighlightCssWidget(vy.VuetifyTemplate):
+class CodeHighlightCssWidget(ipyvue.VueTemplate):
     template_file = (__file__, "code_highlight_css.vue")
 
 

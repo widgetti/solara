@@ -491,7 +491,12 @@ def client_version() -> str:
     the browser runs JS from a different server build and must hard-refresh instead of
     soft-remounting on stale assets.
     """
-    return hashlib.sha256(solara.__version__.encode("utf-8")).hexdigest()[:12]
+    identity = solara.__version__
+    if settings.server.frontend_runtime != "default":
+        identity = f"{identity}:{settings.server.frontend_runtime}"
+        if settings.server.vuetify_loading != "eager":
+            identity = f"{identity}:{settings.server.vuetify_loading}"
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
 
 
 def _can_recover(context: "kernel_context.VirtualKernelContext") -> bool:

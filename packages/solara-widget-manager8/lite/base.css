@@ -1,0 +1,13 @@
+/* Baseline .jupyter-widgets styling extracted from @jupyter-widgets/controls/css/widgets-base.css
+ * so elements do not shift when classic widgets lazy-load full control styles. */
+:root {
+  --jp-widgets-color: var(--jp-content-font-color1);
+  --jp-widgets-margin: 2px;
+}
+
+.jupyter-widgets {
+  margin: var(--jp-widgets-margin);
+  box-sizing: border-box;
+  color: var(--jp-widgets-color);
+  overflow: visible;
+}
