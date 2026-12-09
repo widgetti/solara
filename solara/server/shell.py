@@ -35,6 +35,7 @@ class SolaraDisplayPublisher(DisplayPublisher):
     topic = CBytes(b"display_data")
 
     _thread_local = Any()
+    _default_hook: typing.Optional[typing.Callable] = None
 
     def set_parent(self, parent):
         """Set the parent for outbound messages."""
@@ -53,8 +54,8 @@ class SolaraDisplayPublisher(DisplayPublisher):
     @property
     def _hooks(self):
         if not hasattr(self._thread_local, "hooks"):
-            # create new list for a new thread
-            self._thread_local.hooks = []
+            # create new list for a new thread, seeded with the default hook if configured
+            self._thread_local.hooks = [self._default_hook] if self._default_hook is not None else []
         return self._thread_local.hooks
 
     def publish(
@@ -331,9 +332,12 @@ class SolaraInteractiveShell(InteractiveShell):
 
     def init_display_pub(self):
         super().init_display_pub()
-        self.display_pub.register_hook(self.display_in_reacton_hook)
+        self.display_pub._default_hook = self.display_in_reacton_hook
+        # Materialize the Traitlets threading.local() before exposing the shell across threads.
+        _ = self.display_pub._thread_local
 
-    def display_in_reacton_hook(self, msg):
+    @staticmethod
+    def display_in_reacton_hook(msg):
         """Will intercept a display call and add the display data to an output widget when in a reacton context/render function."""
         # similar to reacton.patch_display.publish
         from reacton.core import get_render_context

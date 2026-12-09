@@ -57,12 +57,22 @@ class FakeIPython:
     def __init__(self, context: kernel_context.VirtualKernelContext):
         self.context = context
         self.kernel = context.kernel
-        self.display_pub = self.kernel.shell.display_pub
+        self._display_pub: Any = None
         # needed for the pyplot interface of matplotlib
         # (although we don't really support it)
         self.events = _noop_events
         self.user_ns: Dict[Any, Any] = {}
         self.custom_exceptions = ()
+
+    @property
+    def display_pub(self):
+        if self._display_pub is None:
+            self._display_pub = self.kernel.shell.display_pub
+        return self._display_pub
+
+    @display_pub.setter
+    def display_pub(self, value):
+        self._display_pub = value
 
     def enable_gui(self, gui):
         logger.error("ignoring call to enable_gui(%s)", gui)
@@ -459,10 +469,6 @@ def _WidgetContextAwareThread__bootstrap(self):
         if kernel_context.async_context_id is not None:
             kernel_context.async_context_id.set(self.current_context.id)
         kernel_context.set_context_for_thread(self.current_context, self)
-        shell = self.current_context.kernel.shell
-        display_pub = shell.display_pub
-        display_in_reacton_hook = shell.display_in_reacton_hook
-        display_pub.register_hook(display_in_reacton_hook)
     try:
         # No `with self.current_context:` here: threading has not registered this thread yet, so
         # get_current_thread_key() would create a throw-away _DummyThread on enter and another on exit,
@@ -471,11 +477,8 @@ def _WidgetContextAwareThread__bootstrap(self):
         with pdb_guard():
             Thread__bootstrap(self)
     finally:
-        current_context = self.current_context
         self.current_context = None
         kernel_context.clear_context_for_thread(self)
-        if current_context:
-            display_pub.unregister_hook(display_in_reacton_hook)
 
 
 _patched = False
