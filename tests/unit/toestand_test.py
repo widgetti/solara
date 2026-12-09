@@ -3110,3 +3110,61 @@ def test_lazy_auto_subscribe_exception_recovery_preserves_user_effects(kernel_co
     assert user_cleanups == 1
     assert _listener_count(r, kernel_context.id) == 0
     rc2.close()
+
+    # Under handle_error=True, a mounted pure component that FIRST reads r and raises on render 2
+    # must still clean up its subscription when ErrorBoundary unmounts it.
+    r.value = 0
+    user_mounts = 0
+    user_cleanups = 0
+    _, rc3 = solara.render(Fallible(), handle_error=True)
+    assert user_mounts == 1
+    assert _listener_count(r, kernel_context.id) == 0
+    assert set_mode_fn is not None
+    set_mode_fn("reactive")  # activates on render 2 and raises -> ErrorBoundary unmounts
+    assert user_cleanups == 1
+    assert _listener_count(r, kernel_context.id) == 0
+    rc3.close()
+    assert _listener_count(r, kernel_context.id) == 0
+
+
+def test_lazy_auto_subscribe_force_update_race_and_immutable_defaults(kernel_context):
+    # Immutable class defaults prevent accidental mutation before activation.
+    mgr = toestand.AutoSubscribeContextManagerReacton(solara.Text("x"))
+    with pytest.raises(TypeError):
+        mgr.subscribed[Reactive(1)] = lambda: None  # type: ignore[index]
+
+    # Direct add() before activation initializes cleanly without leaking _runs or raising AttributeError.
+    r = Reactive(1)
+    mgr.add(r)
+    assert mgr._runs == {}
+    assert _listener_count(r, kernel_context.id) == 1
+    mgr.unsubscribe_all()
+    assert _listener_count(r, kernel_context.id) == 0
+
+    # _force_update captures _set_counter locally so concurrent unsubscribe_all cannot cause TypeError.
+    called = 0
+    mgr2 = toestand.AutoSubscribeContextManagerReacton(solara.Text("y"))
+
+    def fake_setter(_fn):
+        nonlocal called
+        called += 1
+
+    mgr2._set_counter = fake_setter
+    mgr2._force_update()
+    assert called == 1
+    mgr2.unsubscribe_all()
+    mgr2._force_update()  # must be a safe no-op after teardown
+    assert called == 1
+
+    # Materializing thread_local.reactive_used on an unactivated component (notebook.py pattern).
+    seen = []
+
+    @solara.component
+    def InspectUsed():
+        copy_set = set(toestand.thread_local.reactive_used or [])
+        seen.append(copy_set)
+        return solara.Text("pure")
+
+    _, rc = solara.render(InspectUsed(), handle_error=False)
+    assert seen == [set()]
+    rc.close()

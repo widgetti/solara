@@ -8,7 +8,7 @@ import threading
 import time
 import traceback
 import weakref
-from types import FrameType
+from types import FrameType, MappingProxyType
 import warnings
 import copy
 from abc import ABC, abstractmethod
@@ -1548,16 +1548,21 @@ class Context:
         return f"Context(render_context={self.render_context}, kernel_context={self.kernel_context})"
 
 
+_EMPTY_MAPPING: Any = MappingProxyType({})
+_EMPTY_SET: Any = frozenset()
+
+
 class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
-    subscribed: Dict[ValueBase, Callable] = {}
-    _runs: Dict[int, Set[ValueBase]] = {}
-    _last_succeeded: Set[ValueBase] = set()
-    _latest: Set[ValueBase] = set()
+    subscribed: Dict[ValueBase, Callable] = _EMPTY_MAPPING
+    _runs: Dict[int, Set[ValueBase]] = _EMPTY_MAPPING
+    _last_succeeded: Set[ValueBase] = _EMPTY_SET
+    _latest: Set[ValueBase] = _EMPTY_SET
     _last_succeeded_seq: int = 0
     _latest_seq: int = 0
     _seq: int = 0
     _closed: bool = False
     _activated: bool = False
+    _mounted: bool = False
     _has_effect: bool = False
     _set_counter: Optional[Callable[[Callable[[int], int]], None]] = None
 
@@ -1579,8 +1584,10 @@ class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
                 hint = "<No code context available>"
             logger.info("A rerender was triggered by: %s", hint)
 
-        if self._set_counter is not None:
-            self._set_counter(_increment_counter)
+        # Capture into a local so concurrent unsubscribe_all() clearing _set_counter cannot cause TypeError.
+        setter = self._set_counter
+        if setter is not None:
+            setter(_increment_counter)
 
     def _on_close(self):
         return self.unsubscribe_all
@@ -1591,8 +1598,14 @@ class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
             self.reactive_used = None
             self._set_counter = None
             return
-        self._set_counter = None
         super().unsubscribe_all()
+        self._set_counter = None
+
+    def add(self, reactive: ValueBase):
+        if not self._activated:
+            self._first_add(reactive)
+            return
+        super().add(reactive)
 
     def _first_add(self, reactive: ValueBase):
         if self._closed:
@@ -1604,18 +1617,19 @@ class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
             super().__init__()
             self.on_change = self._force_update
             self._activated = True
-            _, self._set_counter = solara.use_state(0, key="auto_subscribe_force_update_counter")
-            run_set: Set[ValueBase] = set()
-            self._seq = 1
-            self._runs[id(run_set)] = run_set
+            if reacton.core.get_render_context(required=False) is not None:
+                _, self._set_counter = solara.use_state(0, key="auto_subscribe_force_update_counter")
             used = thread_local._reactive_used
             self.reactive_used = used if isinstance(used, set) else None
             stack = thread_local.auto_subscribe_stack
             if stack and stack[-1][2] is self:
+                run_set: Set[ValueBase] = set()
+                self._seq = 1
+                self._runs[id(run_set)] = run_set
                 prev_used, prev_watch, _, _, _ = stack[-1]
                 stack[-1] = (prev_used, prev_watch, self, run_set, 1)
-            thread_local.reactive_watch = self.add
-        self.add(reactive)
+                thread_local.reactive_watch = self.add
+        super().add(reactive)
 
     def __enter__(self):
         if not self._activated:
@@ -1635,14 +1649,30 @@ class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
             assert mgr is self
             thread_local._reactive_used = prev_used
             thread_local.reactive_watch = prev_watch
+            if exc_type is None:
+                self._mounted = True
             return
         super().__exit__(exc_type, exc_val, exc_tb)
         # Register the unmount cleanup effect after the component's own hooks so effect
-        # indices stay stable even when a component first reads a reactive on a later
-        # render. Skip on exception so we never overwrite a skipped user effect slot.
-        if exc_type is None and (self._has_effect or self.subscribed):
-            solara.use_effect(self._on_close, [])
-            self._has_effect = True
+        # indices stay stable when a component first reads a reactive on a later render
+        # (user effect cleanups therefore run before auto-unsubscribe on unmount).
+        if exc_type is None:
+            self._mounted = True
+            if self._has_effect or self.subscribed:
+                solara.use_effect(self._on_close, [])
+                self._has_effect = True
+        elif self._mounted and not self._has_effect and self.subscribed:
+            # Component already mounted cleanly on an earlier render (so context.effects
+            # already holds all user effect slots), then first read a reactive and raised
+            # on this render. Append an armed cleanup effect at the end so an ErrorBoundary
+            # unmount still runs unsubscribe_all() without overwriting any user effect slot.
+            rc = reacton.core.get_render_context(required=False)
+            if rc is not None and rc.context is not None:
+                eff = reacton.core.Effect(self._on_close, [])
+                eff._cleanup = self.unsubscribe_all
+                eff.executed = True
+                rc.context.effects.append(eff)
+                self._has_effect = True
 
 
 class AutoSubscribeContextManager(AutoSubscribeContextManagerBase):
