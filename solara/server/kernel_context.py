@@ -40,7 +40,7 @@ logger = logging.getLogger("solara.server.app")
 
 class Local(threading.local):
     kernel_context_stack: Optional[List[Optional["VirtualKernelContext"]]] = None
-    thread_entry: Optional[Tuple[threading.Thread, str, str]] = None
+    thread_entry: Optional[Tuple[threading.Thread, str, int, str]] = None
 
 
 local = Local()
@@ -659,18 +659,20 @@ else:
 def _get_threaded_key() -> str:
     entry = local.thread_entry
     if entry is not None:
-        t, name, key = entry
+        t, name, ident, key = entry
         cur_name = t._name  # type: ignore[attr-defined]
-        if cur_name is not name:
-            key = cur_name + str(t._ident)  # type: ignore[attr-defined]
-            local.thread_entry = (t, cur_name, key)
+        cur_ident = t._ident  # type: ignore[attr-defined]
+        if cur_name is not name or cur_ident != ident:
+            key = cur_name + str(cur_ident)
+            if cur_ident is not None:
+                local.thread_entry = (t, cur_name, cur_ident, key)
     else:
         t = threading.current_thread()
         cur_name = t._name  # type: ignore[attr-defined]
-        ident = t._ident  # type: ignore[attr-defined]
-        key = cur_name + str(ident)
-        if ident is not None and not isinstance(t, _DummyThread):
-            local.thread_entry = (t, cur_name, key)
+        cur_ident = t._ident  # type: ignore[attr-defined]
+        key = cur_name + str(cur_ident)
+        if cur_ident is not None and not isinstance(t, _DummyThread):
+            local.thread_entry = (t, cur_name, cur_ident, key)
     # this signals we are using `async with context`, which means we are interested in task-local context
     stack = async_stack.get()
     if stack:
@@ -721,7 +723,12 @@ def _get_current_context_or_none() -> Optional[VirtualKernelContext]:
         except LookupError:
             return None
         return current_context.get(key)
-    return current_context.get(_get_threaded_key())
+    try:
+        key = _get_threaded_key()
+    except RuntimeError:
+        # e.g. asyncio.to_thread() copied a non-empty async_stack into a worker without a running event loop.
+        return None
+    return current_context.get(key)
 
 
 def has_current_context() -> bool:

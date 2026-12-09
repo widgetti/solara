@@ -55,7 +55,10 @@ class _Field:
     def __get__(self, instance, owner):
         if instance is None:
             return self
-        return instance.__dict__[self.name]
+        try:
+            return instance.__dict__[self.name]
+        except KeyError:
+            raise AttributeError(self.name) from None
 
 
 def convert(annotation, value: str) -> Any:
@@ -93,6 +96,7 @@ def Field(*args, **kwargs) -> Any:
 
 class BaseSettings:
     __fields__: dict
+    _all_field_names: frozenset
 
     def __init__(self, **kwargs) -> None:
         cls = type(self)
@@ -128,12 +132,26 @@ class BaseSettings:
                 setattr(cls, key, value)
                 value.__set_name__(cls, key)
             cls.__fields__[key] = value
+        inherited = set()
+        for base in cls.__mro__:
+            fields = getattr(base, "__fields__", None)
+            if fields:
+                inherited.update(fields)
+        cls._all_field_names = frozenset(inherited)
 
     def dict(self, by_alias=True):
         values = {}
+        inst_dict = self.__dict__
+        all_fields = getattr(type(self), "_all_field_names", ())
         for key in self._keys:
-            value = self.__dict__[key]
-            if isinstance(value, BaseSettings):
-                value = value.dict(by_alias=by_alias)
-            values[key] = value
+            if key in inst_dict:
+                value = inst_dict[key]
+                if isinstance(value, BaseSettings):
+                    value = value.dict(by_alias=by_alias)
+                values[key] = value
+        for key, value in inst_dict.items():
+            if key not in values and key in all_fields:
+                if isinstance(value, BaseSettings):
+                    value = value.dict(by_alias=by_alias)
+                values[key] = value
         return values
