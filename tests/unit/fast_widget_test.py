@@ -862,3 +862,271 @@ def test_solara_batch_stock_surrogate_and_initial_nonbatchable_fifo(monkeypatch)
         assert bws.sent == ['{"first":NaN}', '{"second":2}']
     finally:
         ctx2.close()
+
+
+def test_dict_widget_children_tuple_storage_and_list_compat(monkeypatch):
+    monkeypatch.setattr(settings.server, "widget_backend", "fast")
+    monkeypatch.setattr(settings.server, "widget_batch", False)
+    fast_widget.install()
+
+    ws = _FakeWebSocket()
+    ctx = _make_context(ws)
+    try:
+        with ctx:
+            w = fast_widget.create_dict_widget(v.Html, {"tag": "span", "children": ["a", "b"]})
+            assert w is not None
+            # Internal storage uses a tuple so CPython's cyclic GC untracks leaf widget state dicts
+            assert type(w._state["children"]) is tuple
+            gc.collect()
+            assert not gc.is_tracked(w._state["children"])
+            assert not gc.is_tracked(w._state)
+            # Public attribute and get_state() stay lists, and in-place mutation persists once materialized
+            assert w.get_state()["children"] == ["a", "b"]
+            assert type(w._state["children"]) is tuple  # get_state() does not materialize list
+            assert w.children == ["a", "b"]
+            assert type(w.children) is list
+            w.children.append("z")
+            assert w.children == ["a", "b", "z"]
+            assert w.get_state()["children"] == ["a", "b", "z"]
+
+            # Re-assigning an equal list does not emit a wire update or fire observers, and re-normalizes to tuple
+            changes: List[Any] = []
+            w.observe(lambda chg: changes.append((chg["old"], chg["new"], type(chg["old"]), type(chg["new"]))), "children")
+            ws.sent.clear()
+            w.children = ["a", "b", "z"]
+            assert type(w._state["children"]) is tuple
+            assert ws.sent == []
+            assert changes == []
+
+            # Updating children fires observers with lists and keeps tuple internal storage
+            w.children = ["a", "c"]
+            assert type(w._state["children"]) is tuple
+            assert changes == [(["a", "b", "z"], ["a", "c"], list, list)]
+            assert len(ws.sent) == 1
+            assert json.loads(ws.sent[0])["content"]["data"]["state"] == {"children": ["a", "c"]}
+
+            # Frontend update also normalizes to tuple internally while firing list observer values
+            changes.clear()
+            w.handle_msg({"content": {"data": {"method": "update", "state": {"children": ["x"]}}}})
+            assert type(w._state["children"]) is tuple
+            assert w.children == ["x"]
+            assert changes == [(["a", "c"], ["x"], list, list)]
+            w.close()
+
+            # Custom children to_json serializer receives a list (not the internal tuple) on create, update, and get_state
+            class _CustomChildrenSerializerTemplate(ipyvue.VueTemplate):
+                template = traitlets.Unicode("<div></div>").tag(sync=True)
+                children: Any = traitlets.List([]).tag(sync=True, to_json=lambda val, _w: val.copy())
+
+            ws.sent.clear()
+            cw = fast_widget.create_dict_widget(_CustomChildrenSerializerTemplate, {"children": ["one"]})
+            assert cw is not None
+            assert json.loads(ws.sent[-1])["content"]["data"]["state"]["children"] == ["one"]
+            assert cw.get_state()["children"] == ["one"]
+            cw.children = ["two"]
+            assert json.loads(ws.sent[-1])["content"]["data"]["state"] == {"children": ["two"]}
+            cw.close()
+    finally:
+        ctx.close()
+
+
+def test_tls_batch_cross_thread_fifo_and_async_context_switch(monkeypatch):
+    monkeypatch.setattr(settings.server, "widget_backend", "fast")
+    monkeypatch.setattr(settings.server, "widget_batch", True)
+    fast_widget.install()
+
+    ws1 = _FakeWebSocket()
+    ws2 = _FakeWebSocket()
+    ctx1 = _make_context(ws1)
+    ctx2 = _make_context(ws2)
+    try:
+        with ctx1:
+            _, rc = solara.render_fixed(v.Html.element(tag="div"), handle_error=False)
+            ws1.sent.clear()
+
+            # Cross-thread update during render_scope must never overtake the render thread's earlier open op
+            with fast_widget._adapter.render_scope(rc):
+                w = fast_widget.create_dict_widget(v.Html, {"tag": "div"})
+                assert w is not None
+
+                def _other_thread_update():
+                    with ctx1:
+                        w.tag = "span"
+
+                t = threading.Thread(target=_other_thread_update)
+                t.start()
+                t.join(timeout=5)
+                assert not t.is_alive()
+
+            assert len(ws1.sent) == 1
+            batch = json.loads(ws1.sent[0])
+            assert batch["msg_type"] == "solara_batch"
+            ops = batch["content"]["ops"]
+            assert [op[0] for op in ops] == ["o", "u"]
+            assert ops[0][1] == w.model_id and ops[0][3]["tag"] == "div"
+            assert ops[1][1] == w.model_id and ops[1][2]["tag"] == "span"
+            w.close()
+
+            # Two concurrent render_scopes on different threads must preserve global FIFO regardless of which exits first.
+            # Case 1: A enters, B enters, A creates w, B updates w and exits before A.
+            ws1.sent.clear()
+            b_entered = threading.Event()
+            a_created = threading.Event()
+            b_exited = threading.Event()
+            shared: List[Any] = []
+
+            def _thread_b_updates_and_exits():
+                with ctx1, fast_widget._adapter.render_scope(rc):
+                    b_entered.set()
+                    assert a_created.wait(timeout=5)
+                    shared[0].tag = "from-b"
+                b_exited.set()
+
+            with fast_widget._adapter.render_scope(rc):
+                tb1 = threading.Thread(target=_thread_b_updates_and_exits)
+                tb1.start()
+                assert b_entered.wait(timeout=5)
+                wa = fast_widget.create_dict_widget(v.Html, {"tag": "from-a"})
+                assert wa is not None
+                shared.append(wa)
+                a_created.set()
+                assert b_exited.wait(timeout=5)
+                tb1.join(timeout=5)
+
+            assert len(ws1.sent) == 1
+            ops_c1 = json.loads(ws1.sent[0])["content"]["ops"]
+            assert [op[0] for op in ops_c1] == ["o", "u"]
+            assert ops_c1[0][1] == wa.model_id and ops_c1[0][3]["tag"] == "from-a"
+            assert ops_c1[1][1] == wa.model_id and ops_c1[1][2]["tag"] == "from-b"
+            wa.close()
+
+            # Case 2: A enters, B enters and creates w, A updates w and exits before B.
+            ws1.sent.clear()
+            b_created = threading.Event()
+            a_exited = threading.Event()
+            shared2: List[Any] = []
+
+            def _thread_b_creates_and_exits_last():
+                with ctx1, fast_widget._adapter.render_scope(rc):
+                    wb = fast_widget.create_dict_widget(v.Html, {"tag": "open-b"})
+                    assert wb is not None
+                    shared2.append(wb)
+                    b_created.set()
+                    assert a_exited.wait(timeout=5)
+
+            tb2 = threading.Thread(target=_thread_b_creates_and_exits_last)
+            with fast_widget._adapter.render_scope(rc):
+                tb2.start()
+                assert b_created.wait(timeout=5)
+                shared2[0].tag = "upd-a"
+            a_exited.set()
+            tb2.join(timeout=5)
+
+            assert len(ws1.sent) == 1
+            ops_c2 = json.loads(ws1.sent[0])["content"]["ops"]
+            assert [op[0] for op in ops_c2] == ["o", "u"]
+            assert ops_c2[0][1] == shared2[0].model_id and ops_c2[0][3]["tag"] == "open-b"
+            assert ops_c2[1][1] == shared2[0].model_id and ops_c2[1][2]["tag"] == "upd-a"
+            shared2[0].close()
+
+            # Entering `async with ctx2` inside ctx1's render_scope must route widgets and nested scopes to ctx2
+            ws1.sent.clear()
+            ws2.sent.clear()
+
+            async def _run_async_switch():
+                with fast_widget._adapter.render_scope(rc):
+                    w1 = fast_widget.create_dict_widget(v.Html, {"tag": "div"})
+                    assert w1 is not None
+                    async with ctx2:
+                        with fast_widget._adapter.render_scope(rc):
+                            w2 = fast_widget.create_dict_widget(v.Html, {"tag": "p"})
+                        assert w2 is not None
+                        assert w2.model_id in ctx2.widgets
+                        assert w2.model_id not in ctx1.widgets
+                    return w1, w2
+
+            w1, w2 = asyncio.run(_run_async_switch())
+            assert len(ws1.sent) == 1
+            assert [op[1] for op in json.loads(ws1.sent[0])["content"]["ops"]] == [w1.model_id]
+            assert len(ws2.sent) == 1
+            assert [op[1] for op in json.loads(ws2.sent[0])["content"]["ops"]] == [w2.model_id]
+            w1.close()
+            w2.close()
+            rc.close()
+    finally:
+        ctx1.close()
+        ctx2.close()
+
+
+def test_tls_batch_nested_scope_context_switch_and_reconnect(monkeypatch):
+    monkeypatch.setattr(settings.server, "widget_backend", "fast")
+    monkeypatch.setattr(settings.server, "widget_batch", True)
+    fast_widget.install()
+
+    ws1 = _FakeWebSocket()
+    ws2 = _FakeWebSocket()
+    ctx1 = _make_context(ws1)
+    ctx2 = _make_context(ws2)
+    try:
+        with ctx1:
+            _, rc = solara.render_fixed(v.Html.element(tag="div"), handle_error=False)
+            ws1.sent.clear()
+
+            # Nested render_scope coalesces all ops into a single batch frame on outer exit
+            with fast_widget._adapter.render_scope(rc):
+                w1 = fast_widget.create_dict_widget(v.Html, {"tag": "div"})
+                with fast_widget._adapter.render_scope(rc):
+                    w2 = fast_widget.create_dict_widget(v.Html, {"tag": "span"})
+                assert ws1.sent == []
+                # Context switch inside render_scope must route to ctx2, never into ctx1's TLS batch
+                with ctx2:
+                    w_other = fast_widget.create_dict_widget(v.Html, {"tag": "p"})
+                    assert w_other is not None
+                    assert w_other.model_id in ctx2.widgets
+                    assert w_other.model_id not in ctx1.widgets
+                # without_context() inside render_scope must return None, not use stale scope.ctx
+                with kernel_context.without_context():
+                    assert fast_widget.create_dict_widget(v.Html, {"tag": "b"}) is None
+            assert len(ws1.sent) == 1
+            batch = json.loads(ws1.sent[0])
+            assert batch["msg_type"] == "solara_batch"
+            assert [op[1] for op in batch["content"]["ops"]] == [w1.model_id, w2.model_id]  # type: ignore[union-attr]
+            assert len(ws2.sent) == 1
+            assert json.loads(ws2.sent[0])["msg_type"] == "comm_open"
+
+            # Concurrent reconnect mid-render: ws_new must receive schemas cleanly without ws1's stale ops
+            ws_new = _FakeWebSocket()
+            ws1.sent.clear()
+            with fast_widget._adapter.render_scope(rc):
+                w_old = fast_widget.create_dict_widget(v.Html, {"tag": "div"})
+                assert w_old is not None
+                ctx1.kernel.session.websockets.clear()
+                ctx1.kernel.session.websockets.add(ws_new)  # type: ignore[arg-type]
+                w_new = fast_widget.create_dict_widget(v.Html, {"tag": "span"})
+                assert w_new is not None
+            assert ws1.sent == []
+            assert len(ws_new.sent) == 1
+            new_batch = json.loads(ws_new.sent[0])
+            assert new_batch["msg_type"] == "solara_batch"
+            assert "schemas" in new_batch["content"]
+            assert [op[1] for op in new_batch["content"]["ops"]] == [w_new.model_id]
+
+            for w in (w1, w2, w_old, w_new):
+                assert w is not None
+                w.close()
+            w_other.close()
+            rc.close()
+    finally:
+        ctx1.close()
+        ctx2.close()
+
+
+def test_ephemeral_class_not_retained_by_eligible_schema_cache():
+    class _EphemeralEligible(ipyvue.VueTemplate):
+        template = traitlets.Unicode("<div></div>").tag(sync=True)
+
+    ref = weakref.ref(_EphemeralEligible)
+    assert fast_widget._get_eligible_schema(_EphemeralEligible) is not None
+    del _EphemeralEligible
+    gc.collect()
+    assert ref() is None
