@@ -141,7 +141,9 @@ def test_server_widget_mount_bridge_guards_vue3_registration():
 
 def test_server_connection_overlay_uses_boolean_model_value():
     source = (Path(solara.__file__).parent / "server/templates/solara.html.j2").read_text()
-    assert "(connectionStatus != 'connected') && wasConnected" in source
+    assert "(this.connectionStatus != 'connected') && this.wasConnected" in source
+    assert "modelValue: disconnectStage === 'overlay'" in source
+    assert "value: disconnectStage === 'overlay'" in source
 
 
 def test_server_reconnect_alert_shows_on_both_vuetify_majors():
