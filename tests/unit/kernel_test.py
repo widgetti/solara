@@ -289,12 +289,18 @@ def test_get_current_context_or_none_sync_async_rename_and_non_threaded(monkeypa
         assert rename_results[1] is ctx1
         assert rename_results[2] is None
 
-        # async with ctx switches task-local contexts cleanly while thread-level context is active.
+        # async with ctx switches task-local contexts cleanly while thread-level context is active,
+        # and running in a worker thread with a copied contextvars.Context (like asyncio.to_thread)
+        # returns None from _get_current_context_or_none() instead of raising RuntimeError.
         async def _check_async():
             with ctx1:
                 assert kc._get_current_context_or_none() is ctx1
                 async with ctx2:
                     assert kc._get_current_context_or_none() is ctx2
+                    loop = asyncio.get_running_loop()
+                    ctx_copy = contextvars.copy_context()
+                    in_worker = await loop.run_in_executor(None, ctx_copy.run, kc._get_current_context_or_none)
+                    assert in_worker is None
                 assert kc._get_current_context_or_none() is ctx1
 
         asyncio.run(_check_async())
