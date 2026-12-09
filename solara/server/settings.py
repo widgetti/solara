@@ -244,10 +244,16 @@ class Server(BaseSettings):
     # widget_backend == "fast".
     widget_batch: bool = False
     # serve file-backed ipyvue Template, VueComponent, and solara.Style(Path)
-    # sources over HTTP at /_solara/vue-template/<sha>.vue with immutable caching
-    # instead of sending them inline over the WebSocket on every page load
-    # (SOLARA_SERVER_VUE_TEMPLATES_HTTP). Dynamic/inline strings stay on the comm.
-    # Requires ipyvue with template_url support.
+    # sources over HTTP at /_solara/vue-template/<root>/<relpath>?v=<sha>&sig=<hmac>
+    # with immutable caching instead of sending them inline over the WebSocket on
+    # every page load (SOLARA_SERVER_VUE_TEMPLATES_HTTP). Dynamic/inline strings
+    # and files outside allowlisted roots stay on the comm. URLs are HMAC-signed
+    # with a subkey derived from SOLARA_STATE_SECRET_KEYS or a non-default
+    # SOLARA_SESSION_SECRET_KEY and verified before touching sys.meta_path or
+    # disk; mismatched ?v= responses use Cache-Control: no-store. Multi-worker
+    # and multi-instance deployments must configure one of those shared secrets
+    # (when unset, each process falls back to an ephemeral key and cross-worker
+    # requests return 404). Requires ipyvue with template_url support.
     vue_templates_http: bool = False
 
     class Config:

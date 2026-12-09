@@ -188,9 +188,10 @@ def Page():
             page.wait_for_timeout(200)
             assert len(ws_sent) == sent_before_save, f"save_changes() synced back to kernel: {ws_sent[sent_before_save:]}"
 
-            # Verify HTTP responses had immutable caching and nosniff, and >=3 large templates were compressed.
+            # Verify HTTP responses had signed path+?v=&sig= URLs, immutable caching and nosniff, and >=3 large templates were compressed.
             assert len(responses) >= 3, f"expected >=3 HTTP template fetches, got {responses}"
             for r in responses:
+                assert "?v=" in str(r["url"]) and "&sig=" in str(r["url"]), f"expected signed versioned path URL: {r}"
                 assert r["status"] == 200
                 assert r["cache_control"] == "public, max-age=31536000, immutable"
                 assert r["nosniff"] == "nosniff"
@@ -324,7 +325,7 @@ def Page():
         else:
             route.continue_()
 
-    page.route("**/_solara/vue-template/*.vue", handle_route)
+    page.route("**/_solara/vue-template/**", handle_route)
 
     try:
         with solara_app(str(app_file)):

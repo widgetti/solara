@@ -2,6 +2,7 @@ import asyncio
 import concurrent.futures
 import copy
 from contextlib import asynccontextmanager
+import functools
 import hashlib
 import re
 import hmac
@@ -596,14 +597,37 @@ async def evict(request: Request):
 
 
 async def vue_template(request: Request) -> Response:
+    if not settings.server.vue_templates_http:
+        return Response(status_code=404)
     if settings.oauth.private and (not has_auth_support or not request.user.is_authenticated):
         raise HTTPException(status_code=401, detail="Unauthorized")
     filename = request.path_params["filename"]
-    prepared = vue_templates.prepare_template_response(
+    version = request.query_params.get("v")
+    sig = request.query_params.get("sig")
+    if not vue_templates.verify_template_signature(filename, version, sig):
+        return Response(status_code=404)
+    accept_encoding = request.headers.get("accept-encoding", "")
+    if_none_match = request.headers.get("if-none-match")
+    prepared = vue_templates.prepare_cached_template_response(
         filename,
-        request.headers.get("accept-encoding", ""),
-        request.headers.get("if-none-match"),
+        accept_encoding,
+        if_none_match,
+        version=version,
+        sig=sig,
+        _verified=True,
     )
+    if prepared is None:
+        prepared = await anyio.to_thread.run_sync(
+            functools.partial(
+                vue_templates.prepare_template_response,
+                filename,
+                accept_encoding,
+                if_none_match,
+                version=version,
+                sig=sig,
+                _verified=True,
+            )
+        )
     if prepared is None:
         return Response(status_code=404)
     status, body, headers, pending = prepared

@@ -149,7 +149,7 @@ def _acquire_style_template(
     if _HAS_SOURCE_URL:
         extra_kwargs["source_url"] = f"solara-style-{css_hash[:12]}.vue"
     if source_path and solara._using_solara_server():
-        kwargs = solara.server.vue_templates.template_kwargs(template_str, source_path=source_path, **extra_kwargs)
+        kwargs = solara.server.vue_templates.template_kwargs(template_str, source_path=source_path, is_style=True, **extra_kwargs)
     else:
         kwargs = {"template": template_str, **extra_kwargs}
     template = None

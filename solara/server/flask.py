@@ -421,6 +421,8 @@ if has_solara_enterprise:
 
 @blueprint.route("/_solara/vue-template/<path:filename>", methods=["GET", "HEAD"])
 def serve_vue_template(filename):
+    if not settings.server.vue_templates_http:
+        return flask.Response("not found", status=404)
     if settings.oauth.private and not has_solara_enterprise:
         abort(401)
     if not allowed():
@@ -429,6 +431,8 @@ def serve_vue_template(filename):
         filename,
         request.headers.get("Accept-Encoding", ""),
         request.headers.get("If-None-Match"),
+        version=request.args.get("v"),
+        sig=request.args.get("sig"),
         strict_gzip_q=True,
     )
     if prepared is None:
