@@ -40,9 +40,13 @@ logger = logging.getLogger("solara.server.app")
 
 class Local(threading.local):
     kernel_context_stack: Optional[List[Optional["VirtualKernelContext"]]] = None
+    thread_entry: Optional[Tuple[threading.Thread, str, str]] = None
 
 
 local = Local()
+_DummyThread = threading._DummyThread  # type: ignore[attr-defined]
+_settings_kernel = solara.server.settings.kernel
+_MISSING = object()
 
 # websocket close code sent when a reconnect brings a different session id (cookie lost or changed).
 # The client (main-vuetify.js, SESSION_LOST_CLOSE_CODE) stops reconnecting when it sees it.
@@ -652,31 +656,45 @@ else:
     async_context_id = None
 
 
+def _get_threaded_key() -> str:
+    entry = local.thread_entry
+    if entry is not None:
+        t, name, key = entry
+        cur_name = t._name  # type: ignore[attr-defined]
+        if cur_name is not name:
+            key = cur_name + str(t._ident)  # type: ignore[attr-defined]
+            local.thread_entry = (t, cur_name, key)
+    else:
+        t = threading.current_thread()
+        cur_name = t._name  # type: ignore[attr-defined]
+        ident = t._ident  # type: ignore[attr-defined]
+        key = cur_name + str(ident)
+        if ident is not None and not isinstance(t, _DummyThread):
+            local.thread_entry = (t, cur_name, key)
+    # this signals we are using `async with context`, which means we are interested in task-local context
+    stack = async_stack.get()
+    if stack:
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            key = f"{key}-task:{current_task.get_name()}"
+    return key
+
+
 def get_current_thread_key() -> str:
     # consider renaming this to get_current_context_key
-    if not solara.server.settings.kernel.threaded:
+    if not _settings_kernel.threaded:
         if async_context_id is not None:
             try:
-                key = async_context_id.get()
+                return async_context_id.get()
             except LookupError:
                 raise RuntimeError("no kernel context set")
         else:
             raise RuntimeError("No threading support, and no contextvars support (Python 3.6 is not supported for this)")
-    else:
-        thread = threading.current_thread()
-        key = get_thread_key(thread)
-        # this signals we are using `async with context`, which means we are interested in task-local context
-        stack = async_stack.get()
-        if stack is not None and len(stack) > 0:
-            current_task = asyncio.current_task()
-            if current_task is not None:
-                task_key = current_task.get_name()
-                key = f"{key}-task:{task_key}"
-    return key
+    return _get_threaded_key()
 
 
 def get_thread_key(thread: threading.Thread) -> str:
-    if not solara.server.settings.kernel.threaded:
+    if not _settings_kernel.threaded:
         if async_context_id is not None:
             return async_context_id.get()
     thread_key = thread._name + str(thread._ident)  # type: ignore
@@ -693,25 +711,37 @@ def clear_context_for_thread(thread: threading.Thread):
     current_context.pop(key, None)
 
 
+def _get_current_context_or_none() -> Optional[VirtualKernelContext]:
+    """Return the active VirtualKernelContext for the current thread/task, or None. Never raises."""
+    if not _settings_kernel.threaded:
+        if async_context_id is None:
+            return None
+        try:
+            key = async_context_id.get()
+        except LookupError:
+            return None
+        return current_context.get(key)
+    return current_context.get(_get_threaded_key())
+
+
 def has_current_context() -> bool:
-    thread_key = get_current_thread_key()
-    return (thread_key in current_context) and (current_context[thread_key] is not None)
+    return current_context.get(get_current_thread_key()) is not None
 
 
 def get_current_context() -> VirtualKernelContext:
     thread_key = get_current_thread_key()
-    if thread_key not in current_context:
+    context = current_context.get(thread_key, _MISSING)
+    if context is _MISSING:
         raise RuntimeError(
             f"Tried to get the current context for thread {thread_key}, but no known context found. This might be a bug in Solara. "
             f"(known contexts: {list(current_context.keys())}"
         )
-    context = current_context[thread_key]
     if context is None:
         raise RuntimeError(
             f"Tried to get the current context for thread {thread_key!r}, although the context is know, it was not set for this thread. "
             + "This might be a bug in Solara."
         )
-    return context
+    return cast(VirtualKernelContext, context)
 
 
 def set_current_context(context: Optional[VirtualKernelContext]):

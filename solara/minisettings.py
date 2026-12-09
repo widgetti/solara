@@ -55,10 +55,7 @@ class _Field:
     def __get__(self, instance, owner):
         if instance is None:
             return self
-        return instance._values[self.name]
-
-    def __set__(self, instance, value):
-        instance._values[self.name] = value
+        return instance.__dict__[self.name]
 
 
 def convert(annotation, value: str) -> Any:
@@ -99,8 +96,9 @@ class BaseSettings:
 
     def __init__(self, **kwargs) -> None:
         cls = type(self)
-        self._values = {**kwargs}
         keys = {k.upper() for k in os.environ.keys()}
+        field_keys = list(kwargs.keys())
+        self.__dict__.update(kwargs)
 
         for key, field in list(cls.__dict__.items()):
             if key in kwargs or not isinstance(field, _Field):
@@ -114,7 +112,9 @@ class BaseSettings:
                     for env_var_cased in os.environ.keys():
                         if env_key.upper() == env_var_cased.upper():
                             value = convert(field.annotation, os.environ[env_var_cased])
-            self._values[key] = value
+            self.__dict__[key] = value
+            field_keys.append(key)
+        self._keys = tuple(field_keys)
 
     def __init_subclass__(cls) -> None:
         cls.__fields__ = {}
@@ -130,8 +130,10 @@ class BaseSettings:
             cls.__fields__[key] = value
 
     def dict(self, by_alias=True):
-        values = self._values.copy()
-        for key, value in values.items():
+        values = {}
+        for key in self._keys:
+            value = self.__dict__[key]
             if isinstance(value, BaseSettings):
-                values[key] = value.dict(by_alias=by_alias)
+                value = value.dict(by_alias=by_alias)
+            values[key] = value
         return values

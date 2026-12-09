@@ -49,3 +49,14 @@ def test_dict():
     test_value = "some-other-value"
     settings.value = test_value
     assert settings.dict()["value"] == test_value
+
+
+def test_settings_instance_dict_and_monkeypatch(monkeypatch):
+    from solara.minisettings import _Field
+
+    assert isinstance(MySettings.value, _Field)
+    settings = MySettings()
+    assert settings.__dict__["some_int"] == 42
+    monkeypatch.setattr(settings, "some_int", 99)
+    assert settings.some_int == 99
+    assert settings.dict()["some_int"] == 99

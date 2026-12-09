@@ -119,8 +119,8 @@ def _is_cacheable_comm(comm: Any) -> bool:
 
 def _get_style_template_store() -> _StyleStore:
     kc = sys.modules.get("solara.server.kernel_context")
-    if kc is not None and kc.has_current_context():
-        context = kc.get_current_context()
+    context = kc._get_current_context_or_none() if kc is not None else None
+    if context is not None:
         active_counts = context.user_dicts.setdefault("solara_style_active_counts", {})
         idle_hashes = context.user_dicts.setdefault("solara_style_idle_hashes", OrderedDict())
         return context.templates, active_counts, idle_hashes

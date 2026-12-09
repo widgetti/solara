@@ -75,11 +75,7 @@ def _get_fast_kernel_context():
     kc = _kernel_context_mod
     if kc is None:
         kc = _get_kernel_context_mod()
-    try:
-        key = kc.get_current_thread_key()
-    except RuntimeError:
-        return None
-    return kc.current_context.get(key)
+    return kc._get_current_context_or_none()
 
 
 def _get_or_create_context(rc: Any, kernel: Any) -> "Context":
@@ -998,10 +994,9 @@ def _on_kernel_start_scoped_to_creator(f: Callable[[], Optional[Callable[[], Non
     if _using_solara_server():
         import solara.server.kernel_context
 
-        if solara.server.kernel_context.has_current_context():
-            context = solara.server.kernel_context.get_current_context()
-            if context.id != "dummy":
-                context.on_close(cleanup)
+        context = solara.server.kernel_context._get_current_context_or_none()
+        if context is not None and context.id != "dummy":
+            context.on_close(cleanup)
     return cleanup
 
 
@@ -1569,8 +1564,9 @@ class AutoSubscribeContextManager(AutoSubscribeContextManagerBase):
         if _using_solara_server():
             import solara.server.kernel_context
 
-            if solara.server.kernel_context.has_current_context():
-                solara.server.kernel_context.get_current_context().on_close(self.unsubscribe_all)
+            context = solara.server.kernel_context._get_current_context_or_none()
+            if context is not None:
+                context.on_close(self.unsubscribe_all)
 
 
 # alias for compatibility
