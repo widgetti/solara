@@ -119,8 +119,8 @@ Kernel_instance_original = ipykernel.kernelbase.Kernel.instance.__func__  # type
 
 
 def kernel_instance_dispatch(cls, *args, **kwargs):
-    if kernel_context.has_current_context():
-        context = kernel_context.get_current_context()
+    context = kernel_context._get_current_context_or_none()
+    if context is not None:
         return context.kernel
     else:
         return Kernel_instance_original(cls, *args, **kwargs)
@@ -132,7 +132,7 @@ Kernel_initialized_initial = ipykernel.kernelbase.Kernel.initialized.__func__  #
 def kernel_initialized_dispatch(cls):
     if app is None:  # python is shutting down, and the comm dtor wants to send a close message
         return False
-    if kernel_context.has_current_context():
+    if kernel_context._get_current_context_or_none() is not None:
         return True
     else:
         return Kernel_initialized_initial(cls)
@@ -142,8 +142,8 @@ InteractiveShell_instance_initial = InteractiveShell.instance.__func__  # type: 
 
 
 def interactive_shell_instance_dispatch(cls, *args, **kwargs):
-    if kernel_context.has_current_context():
-        context = kernel_context.get_current_context()
+    context = kernel_context._get_current_context_or_none()
+    if context is not None:
         return context.kernel.shell
     else:
         return InteractiveShell_instance_initial(cls, *args, **kwargs)
@@ -212,8 +212,8 @@ get_ipython_original = IPython.get_ipython
 
 
 def get_ipython():
-    if kernel_context.has_current_context():
-        context = kernel_context.get_current_context()
+    context = kernel_context._get_current_context_or_none()
+    if context is not None:
         # one per context: get_ipython() is called often, for instance for every widget message
         if context._fake_ipython is None:
             context._fake_ipython = FakeIPython(context)
@@ -254,8 +254,8 @@ class context_dict(MutableMapping):
 
 class context_dict_widgets(context_dict):
     def _get_context_dict(self) -> dict:
-        if kernel_context.has_current_context():
-            context = kernel_context.get_current_context()
+        context = kernel_context._get_current_context_or_none()
+        if context is not None:
             return context.widgets
         else:
             return global_widgets_dict
@@ -263,8 +263,8 @@ class context_dict_widgets(context_dict):
 
 class context_dict_templates(context_dict):
     def _get_context_dict(self) -> dict:
-        if kernel_context.has_current_context():
-            context = kernel_context.get_current_context()
+        context = kernel_context._get_current_context_or_none()
+        if context is not None:
             return context.templates
         else:
             return global_templates_dict
@@ -276,8 +276,8 @@ class context_dict_user(context_dict):
         self.default_dict = default_dict
 
     def _get_context_dict(self) -> dict:
-        if kernel_context.has_current_context():
-            context = kernel_context.get_current_context()
+        context = kernel_context._get_current_context_or_none()
+        if context is not None:
             if self.name not in context.user_dicts:
                 context.user_dicts[self.name] = {}
             return context.user_dicts[self.name]
@@ -591,8 +591,8 @@ def patch_matplotlib():
                 # since we monkey patch the class after __init__ was called
                 # we may have to do that later on
                 self._init()
-            if kernel_context.has_current_context():
-                context = kernel_context.get_current_context()
+            context = kernel_context._get_current_context_or_none()
+            if context is not None:
                 if self._user_dict_name not in context.user_dicts:
                     # copy over the global settings when needed
                     context.user_dicts[self._user_dict_name] = self._without_kernel_dict.copy()

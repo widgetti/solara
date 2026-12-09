@@ -144,9 +144,9 @@ def state_generation() -> Optional[int]:
         from solara.server import kernel_context
     except Exception:  # noqa
         return None
-    if not kernel_context.has_current_context():
+    context = kernel_context._get_current_context_or_none()
+    if context is None:
         return None
-    context = kernel_context.get_current_context()
     manager = getattr(context, "state_persistence", None)
     if manager is None or getattr(manager, "disabled", False):
         return None

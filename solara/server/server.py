@@ -99,12 +99,7 @@ def _current_kernel_context_or_none():
     """
     from . import kernel_context
 
-    try:
-        if kernel_context.has_current_context():
-            return kernel_context.get_current_context()
-    except RuntimeError:
-        pass
-    return None
+    return kernel_context._get_current_context_or_none()
 
 
 def get_root_path() -> str:

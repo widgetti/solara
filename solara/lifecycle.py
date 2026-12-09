@@ -63,6 +63,7 @@ def kernel_closed_event() -> threading.Event:
     # imported lazily: solara.server.kernel_context imports this module (avoid the cycle)
     from solara.server import kernel_context
 
-    if not kernel_context.has_current_context():
+    context = kernel_context._get_current_context_or_none()
+    if context is None:
         raise RuntimeError("solara.kernel_closed_event() must be called inside a kernel context")
-    return kernel_context.get_current_context().closed_event
+    return context.closed_event

@@ -240,3 +240,71 @@ def test_late_display_and_print_after_kernel_close(no_kernel_context):
     assert not thread.is_alive()
     assert errors == []
     assert thread_errors == []
+
+
+def test_get_current_context_or_none_sync_async_rename_and_non_threaded(monkeypatch, no_kernel_context):
+    import asyncio
+    import contextvars
+    import threading
+
+    from solara.server import kernel as kernel_mod
+    from solara.server import kernel_context as kc
+    from solara.server import settings
+
+    ctx1 = kc.VirtualKernelContext(id="ctx-fast-1", kernel=kernel_mod.Kernel(), session_id="s1")
+    ctx2 = kc.VirtualKernelContext(id="ctx-fast-2", kernel=kernel_mod.Kernel(), session_id="s2")
+    try:
+        assert kc._get_current_context_or_none() is None
+        with ctx1:
+            assert kc._get_current_context_or_none() is ctx1
+            with ctx2:
+                assert kc._get_current_context_or_none() is ctx2
+            assert kc._get_current_context_or_none() is ctx1
+            with kc.without_context():
+                assert kc._get_current_context_or_none() is None
+            assert kc._get_current_context_or_none() is ctx1
+
+        # Renaming a worker thread invalidates the cached local.thread_entry key.
+        rename_results: List[object] = []
+
+        def _worker():
+            t = threading.current_thread()
+            assert kc.get_current_thread_key() == kc.get_thread_key(t)
+            t.name = "renamed-worker"
+            key_after = kc.get_current_thread_key()
+            rename_results.append((key_after, kc.get_thread_key(t)))
+            kc.set_context_for_thread(ctx1, t)
+            try:
+                rename_results.append(kc._get_current_context_or_none())
+            finally:
+                kc.clear_context_for_thread(t)
+            rename_results.append(kc._get_current_context_or_none())
+
+        wt = threading.Thread(target=_worker, name="initial-worker")
+        wt.start()
+        wt.join(5)
+        assert not wt.is_alive()
+        assert rename_results[0][0] == rename_results[0][1]  # type: ignore[index]
+        assert "renamed-worker" in rename_results[0][0]  # type: ignore[operator,index]
+        assert rename_results[1] is ctx1
+        assert rename_results[2] is None
+
+        # async with ctx switches task-local contexts cleanly while thread-level context is active.
+        async def _check_async():
+            with ctx1:
+                assert kc._get_current_context_or_none() is ctx1
+                async with ctx2:
+                    assert kc._get_current_context_or_none() is ctx2
+                assert kc._get_current_context_or_none() is ctx1
+
+        asyncio.run(_check_async())
+
+        # Non-threaded mode: unset async_context_id returns None without raising, while has_current_context raises.
+        monkeypatch.setattr(settings.kernel, "threaded", False)
+        empty_cv = contextvars.Context()
+        assert empty_cv.run(kc._get_current_context_or_none) is None
+        with pytest.raises(RuntimeError, match="no kernel context set"):
+            empty_cv.run(kc.has_current_context)
+    finally:
+        ctx1.close()
+        ctx2.close()
