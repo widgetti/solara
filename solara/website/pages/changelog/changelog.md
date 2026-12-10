@@ -1,5 +1,18 @@
 # Solara Changelog
 
+## Version 1.69.0
+
+- Feature: Opt-in lite frontend runtime (`SOLARA_SERVER_FRONTEND_RUNTIME=lite`) for ipywidgets 8 replaces the eager RequireJS and JupyterLab bundle with a smaller runtime that loads classic ipywidgets, KaTeX, and Vuetify on demand. Control Vuetify loading with `SOLARA_SERVER_VUETIFY_LOADING` (`eager`, `prefetch`, `lazy`, or `off`). [#1336](https://github.com/widgetti/solara/pull/1336)
+- Feature: Brief disconnects stay silent for 1 second, show a subtle top progress bar and "Reconnecting…" pill between 1 and 5 seconds, and show the full "Server disconnected." overlay after 5 seconds. [#1342](https://github.com/widgetti/solara/pull/1342)
+- Performance: Kernel IPython shells initialize lazily on first access, speeding up kernel startup for apps that do not call `get_ipython()`. [#1338](https://github.com/widgetti/solara/pull/1338)
+- Performance: Faster `fast_widget` batching, JSON encoding, GC tracking, and thread-local context key caching reduce server CPU overhead under load. [#1339](https://github.com/widgetti/solara/pull/1339) [#1340](https://github.com/widgetti/solara/pull/1340)
+- Bug Fix: Serve HTTP Vue templates from HMAC-signed allowlisted path URLs. [#1337](https://github.com/widgetti/solara/pull/1337)
+- Bug Fix: Hot reload tracks full file stat signatures and detects atomic file replaces. [#1334](https://github.com/widgetti/solara/pull/1334)
+- Bug Fix: `VirtualKernelContext.close` handles concurrent clears and `on_close` callback errors cleanly. [#1333](https://github.com/widgetti/solara/pull/1333)
+- Bug Fix: Refuse kernel websocket connections without `session_id` instead of raising `KeyError`. [#1327](https://github.com/widgetti/solara/pull/1327)
+- Bug Fix: `FakeIPython` accepts magic registrations cleanly. [#1326](https://github.com/widgetti/solara/pull/1326)
+- Packaging: `solara-assets2` 1.2.0 bundles `@widgetti/solara-vuetify-app@10.2.0` and `@widgetti/solara-vuetify3-app@5.3.0`, including the lite frontend bundles.
+
 ## Version 1.68.0
 
 - Feature: `FileBrowser` and `FileBrowserMultiple` take `ellipsis="middle"` to cut long file names in the middle, so the end of the name, such as the file extension, stays visible. Hover a cut name to see it in full. [#1305](https://github.com/widgetti/solara/pull/1305)
