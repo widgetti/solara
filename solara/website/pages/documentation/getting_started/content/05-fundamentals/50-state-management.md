@@ -37,6 +37,30 @@ You may have heard that globals are considered a bad practice. As with many thin
 allow you to create multiple instances of the same component with different states. But if the state reflects application state, there is by definition only one instance
 of it needed.
 
+### Sharing state with `use_context`
+
+A module-level reactive is useful for application-wide state. It is not the best choice when different instances of a component tree need different state, or when a reusable component should receive configuration from its parent. In those cases, create a context and provide a value at the ancestor that owns the state.
+
+```solara
+import solara
+
+user_context = solara.create_context("guest")
+
+@solara.component
+def Greeting():
+    user = solara.use_context(user_context)
+    solara.Markdown(f"Hello, **{user}**!")
+
+@solara.component
+def Page():
+    user_context.provide("Ada")
+    Greeting()
+```
+
+`use_context` returns the value from the nearest ancestor that provides the context. If no ancestor provides it, it returns the default passed to `create_context`. Providing a context affects descendant components, so the same component can be used in different parts of an application with different values.
+
+The provided value can also be a reactive object created with `use_reactive`. This lets a parent own the state while deeply nested descendants read or update it without passing it through every intermediate component.
+
 ### Local component state using solara.use_reactive
 
 If you do need state that is specific to a component, you should use [`solara.use_reactive`](/documentation/api/hooks/use_reactive) hook. This hook allow you to create local state variables that are scoped to a specific component. This approach is useful when you want to encapsulate state within a component, making it self-contained and modular. Local state management is suitable for situations where state changes only affect the component and do not need to be shared across the application.
