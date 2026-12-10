@@ -115,7 +115,7 @@ def lite_frontend_env(tmp_path: Path):
         pytest.skip("Lite frontend runtime requires ipywidgets 8")
     if solara.server.server.vue3:
         pkg_dir = REPO_ROOT / "packages" / "solara-vuetify3-app" / "dist"
-        cdn_rel = Path("@widgetti") / "solara-vuetify3-app@5.2.1" / "dist"
+        cdn_rel = Path("@widgetti") / "solara-vuetify3-app@5.3.0" / "dist"
     else:
         pkg_dir = REPO_ROOT / "packages" / "solara-vuetify-app" / "dist"
         cdn_rel = Path("@widgetti") / "solara-vuetify-app@10.2.0" / "dist"

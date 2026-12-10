@@ -20,7 +20,7 @@
     {% set lite_suffix = '.lite' if lite_frontend else '' -%}
     {% set vuetify_mode = vuetify_loading | default('eager') if lite_frontend else 'eager' -%}
     {% set lite_min = '.min' if production else '' -%}
-    {% set vuetify_dist = (cdn ~ '/@widgetti/solara-vuetify3-app@5.2.1/dist') if vue3 == True else (cdn ~ '/@widgetti/solara-vuetify-app@10.2.0/dist') -%}
+    {% set vuetify_dist = (cdn ~ '/@widgetti/solara-vuetify3-app@5.3.0/dist') if vue3 == True else (cdn ~ '/@widgetti/solara-vuetify-app@10.2.0/dist') -%}
     {% set vuetify_css_url = vuetify_dist ~ '/lite.vuetify' ~ lite_min ~ '.css' -%}
     {% set vuetify_js_url = vuetify_dist ~ '/lite.vuetify' ~ lite_min ~ '.js' -%}
     {% if 'jupyter-vuetify/extension' in resources.nbextensions and vuetify_mode in ('eager', 'prefetch') -%}
@@ -30,7 +30,7 @@
 
     {{ pre_rendered_css | safe }}
     {% if vue3 == True %}
-    <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/main{{ipywidget_major_version}}{{lite_suffix}}.css" rel="stylesheet" class="solara-template-css"></link>
+    <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.3.0/dist/main{{ipywidget_major_version}}{{lite_suffix}}.css" rel="stylesheet" class="solara-template-css"></link>
     {% else %}
     <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.2.0/dist/main{{ipywidget_major_version}}{{lite_suffix}}.css" rel="stylesheet" class="solara-template-css"></link>
     {% endif %}
@@ -458,11 +458,11 @@
         changeThemeCSS(inDarkMode() ? 'dark' : 'light');
     </script>
     {% if vue3 == True %}
-        <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/fonts.css" rel="stylesheet"{% if lite_frontend %} media="print" onload="this.media='all'" fetchpriority="low"{% endif %}></link>
+        <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.3.0/dist/fonts.css" rel="stylesheet"{% if lite_frontend %} media="print" onload="this.media='all'" fetchpriority="low"{% endif %}></link>
         {% if production %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/solara-vuetify-app{{ipywidget_major_version}}{{lite_suffix}}.min.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.3.0/dist/solara-vuetify-app{{ipywidget_major_version}}{{lite_suffix}}.min.js"></script>
         {% else %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/solara-vuetify-app{{ipywidget_major_version}}{{lite_suffix}}.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.3.0/dist/solara-vuetify-app{{ipywidget_major_version}}{{lite_suffix}}.js"></script>
         {% endif %}
     {% else %}
         <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.2.0/dist/fonts.css" rel="stylesheet"{% if lite_frontend %} media="print" onload="this.media='all'"{% endif %} fetchpriority="low"></link>
