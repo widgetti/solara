@@ -118,7 +118,7 @@ def lite_frontend_env(tmp_path: Path):
         cdn_rel = Path("@widgetti") / "solara-vuetify3-app@5.2.1" / "dist"
     else:
         pkg_dir = REPO_ROOT / "packages" / "solara-vuetify-app" / "dist"
-        cdn_rel = Path("@widgetti") / "solara-vuetify-app@10.1.2" / "dist"
+        cdn_rel = Path("@widgetti") / "solara-vuetify-app@10.2.0" / "dist"
 
     if not (pkg_dir / "solara-vuetify-app8.lite.min.js").exists():
         if os.environ.get("CI"):

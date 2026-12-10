@@ -43,7 +43,7 @@ def test_read_root_default_vs_lite(monkeypatch, tmp_path: Path, vue3: bool, mode
     monkeypatch.setattr(server_settings.main, "mode", mode)
     js_ext = ".min.js" if mode == "production" else ".js"
     css_ext = ".min.css" if mode == "production" else ".css"
-    pkg = "@widgetti/solara-vuetify3-app@5.2.1" if vue3 else "@widgetti/solara-vuetify-app@10.1.2"
+    pkg = "@widgetti/solara-vuetify3-app@5.2.1" if vue3 else "@widgetti/solara-vuetify-app@10.2.0"
     try:
         with mock.patch.object(server, "vue3", vue3), mock.patch.object(server, "ipywidgets_major", 8):
             monkeypatch.setattr(server_settings.server, "frontend_runtime", "default")
