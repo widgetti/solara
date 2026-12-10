@@ -1,9 +1,12 @@
+import contextlib
 import dataclasses
 import inspect
 import logging
 import os
 import sys
 import threading
+import time
+import traceback
 import weakref
 from types import FrameType
 import warnings
@@ -12,11 +15,13 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 from operator import getitem
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     ContextManager,
     Dict,
     Generic,
+    List,
     Optional,
     Set,
     Tuple,
@@ -35,20 +40,136 @@ import solara.settings
 from solara import _using_solara_server
 from solara.util import nullcontext
 
+if TYPE_CHECKING:
+    from solara.state.persist import PersistConfig
+
 T = TypeVar("T")
 TS = TypeVar("TS")
 S = TypeVar("S")  # used for state
 logger = logging.getLogger("solara.toestand")
 
 _DEBUG = False
+_MISSING = object()
+_NULL_CONTEXT = nullcontext()
+_orig_using_solara_server = _using_solara_server
+_kernel_context_mod: Any = None
+
+
+def _get_kernel_context_mod():
+    global _kernel_context_mod
+    if _kernel_context_mod is None:
+        import solara.server.kernel_context
+
+        _kernel_context_mod = solara.server.kernel_context
+    return _kernel_context_mod
+
+
+def _get_fast_kernel_context():
+    if _using_solara_server is _orig_using_solara_server:
+        if "solara.server.starlette" not in sys.modules and "solara.server.flask" not in sys.modules:
+            argv0 = sys.argv[0]
+            if not (argv0 == "solara" or argv0.endswith("/solara")):
+                return None
+    elif not _using_solara_server():
+        return None
+    kc = _kernel_context_mod
+    if kc is None:
+        kc = _get_kernel_context_mod()
+    try:
+        key = kc.get_current_thread_key()
+    except RuntimeError:
+        return None
+    return kc.current_context.get(key)
+
+
+def _get_or_create_context(rc: Any, kernel: Any) -> "Context":
+    if rc is not None:
+        cached = getattr(rc, "_solara_toestand_context", None)
+        if cached is not None and cached.kernel_context is kernel:
+            return cached
+        ctx = Context(rc, kernel)
+        rc._solara_toestand_context = ctx
+        return ctx
+    return Context(rc, kernel)
+
+
+def _increment_counter(x: int) -> int:
+    return x + 1
 
 
 class ThreadLocal(threading.local):
     reactive_used: Optional[Set["ValueBase"]] = None
     reactive_watch: Optional[Callable[["ValueBase"], None]] = None
+    # True while solara-internal machinery subscribes: those owners guarantee cleanup,
+    # so the subscription-leak warning must not fire for them
+    managed_subscribe: bool = False
+
+    def __init__(self):
+        # Per-thread stack of active auto-subscribe entries, innermost last:
+        # (prev_reactive_used, prev_reactive_watch, manager, run_set, run_seq)
+        self.auto_subscribe_stack: List[
+            Tuple[
+                Optional[Set["ValueBase"]],
+                Optional[Callable[["ValueBase"], None]],
+                "AutoSubscribeContextManagerBase",
+                Set["ValueBase"],
+                int,
+            ]
+        ] = []
 
 
 thread_local = ThreadLocal()
+
+
+@contextlib.contextmanager
+def _managed_subscription():
+    """Mark subscriptions made in this block as managed (cleanup guaranteed by the caller)."""
+    previous = thread_local.managed_subscribe
+    thread_local.managed_subscribe = True
+    try:
+        yield
+    finally:
+        thread_local.managed_subscribe = previous
+
+
+@dataclasses.dataclass
+class _SubscriptionLeakCheck:
+    site: str
+    store_name: str
+    resolved: bool = False
+
+
+# per kernel context id: subscriptions to check for leaks when it closes
+# (popped by the on_close report; VirtualKernelContext itself is unhashable)
+_subscription_checks_lock = threading.Lock()
+_pending_subscription_checks: Dict[str, list] = {}
+_warned_sites: Set[str] = set()
+_internal_packages_paths = None
+
+
+def _warn_once(site: str, message: str):
+    with _subscription_checks_lock:
+        if site in _warned_sites:
+            return
+        _warned_sites.add(site)
+    warnings.warn(message, UserWarning, stacklevel=3)
+
+
+def _app_call_site() -> Optional[str]:
+    """file:lineno of the nearest stack frame outside solara/reacton internals."""
+    global _internal_packages_paths
+    if _internal_packages_paths is None:
+        import react_ipywidgets
+        import reacton
+
+        _internal_packages_paths = tuple(os.path.dirname(mod.__file__ or "") + os.sep for mod in (solara, reacton, react_ipywidgets))
+    frame: Optional[FrameType] = sys._getframe(1)
+    while frame is not None:
+        filename = frame.f_code.co_filename
+        if not filename.startswith(_internal_packages_paths) and "importlib" not in filename:
+            return f"{filename}:{frame.f_lineno}"
+        frame = frame.f_back
+    return None
 
 
 # these hooks should go into react-ipywidgets
@@ -72,7 +193,12 @@ def use_sync_external_store(subscribe: Callable[[Callable[[], None]], Callable[[
             prev_state.current = new_state
             force_update()
 
-    react.use_effect(lambda: subscribe(on_store_change), [])
+    def subscribe_managed():
+        # effect-managed: reacton guarantees the returned cleanup runs on unmount/close
+        with _managed_subscription():
+            return subscribe(on_store_change)
+
+    react.use_effect(subscribe_managed, [])
     return state
 
 
@@ -93,10 +219,38 @@ def merge_state(d1: S, **kwargs) -> S:
     return cast(S, {**cast(dict, d1), **kwargs})
 
 
+class _ListenerEntry(tuple):
+    """2-tuple (listener, context) using identity hashing and equality.
+
+    Stored in ValueBase.listeners and listeners2 sets under _listeners_lock.
+    Identity hashing and equality ensure set.add() and set.discard() never
+    invoke user listener.__hash__ or listener.__eq__ while _listeners_lock
+    is held, avoiding re-entrancy and cross-thread lock-order deadlocks on
+    all Python versions.
+    """
+
+    __slots__ = ()
+
+    def __new__(cls, listener, context):
+        return super().__new__(cls, (listener, context))
+
+    __hash__ = object.__hash__
+
+    def __eq__(self, other: object) -> bool:
+        return self is other
+
+    def __ne__(self, other: object) -> bool:
+        return self is not other
+
+
 class ValueBase(Generic[T]):
     def __init__(self, merge: Callable = merge_state, equals=equals_extra):
         self.merge = merge
         self.equals = equals
+        # leaf lock guarding self.listeners and self.listeners2; never held across
+        # callbacks or user __hash__/__eq__ (entries use _ListenerEntry identity).
+        # Reentrant so a GC finalizer (__del__) that unsubscribes on this thread cannot deadlock.
+        self._listeners_lock = threading.RLock()
         self.listeners: Dict[str, Set[Tuple[Callable[[T], None], Optional[ContextManager]]]] = defaultdict(set)
         self.listeners2: Dict[str, Set[Tuple[Callable[[T, T], None], Optional[ContextManager]]]] = defaultdict(set)
 
@@ -135,6 +289,14 @@ class ValueBase(Generic[T]):
     def lock(self):
         raise NotImplementedError
 
+    def clear(self):
+        """Remove the stored value for the current scope (e.g. this kernel).
+
+        No-op for storage without per-scope entries; kernel-scoped stores drop
+        this kernel's entry (used by use_task when its component unmounts).
+        """
+        pass
+
     @property
     def value(self) -> T:
         return self.get()
@@ -161,18 +323,26 @@ class ValueBase(Generic[T]):
         del scope
         scope_id = self._get_scope_key()
         rc = reacton.core.get_render_context(required=False)
-        if _using_solara_server():
-            import solara.server.kernel_context
+        kc = _get_fast_kernel_context()
+        kernel: Any = kc if kc is not None else _NULL_CONTEXT
+        context = _get_or_create_context(rc, kernel)
 
-            kernel = solara.server.kernel_context.get_current_context() if solara.server.kernel_context.has_current_context() else nullcontext()
-        else:
-            kernel = nullcontext()
-        context = Context(rc, kernel)
-
-        self.listeners[scope_id].add((listener, context))
+        entry = _ListenerEntry(listener, context)
+        with self._listeners_lock:
+            self.listeners[scope_id].add(entry)
+        leak_check = self._track_subscription()
 
         def cleanup():
-            self.listeners[scope_id].remove((listener, context))
+            if leak_check is not None:
+                leak_check.resolved = True
+            with self._listeners_lock:
+                entries = self.listeners.get(scope_id)
+                if entries is not None:
+                    entries.discard(entry)
+                    # prune the scope entry itself: unsubscribing must leave no residue,
+                    # or every kernel that ever subscribed leaves an empty set behind
+                    if not entries:
+                        self.listeners.pop(scope_id, None)
 
         return cleanup
 
@@ -182,37 +352,115 @@ class ValueBase(Generic[T]):
         del scope
         scope_id = self._get_scope_key()
         rc = reacton.core.get_render_context(required=False)
-        if _using_solara_server():
-            import solara.server.kernel_context
-
-            kernel = solara.server.kernel_context.get_current_context() if solara.server.kernel_context.has_current_context() else nullcontext()
-        else:
-            kernel = nullcontext()
-        context = Context(rc, kernel)
-        self.listeners2[scope_id].add((listener, context))
+        kc = _get_fast_kernel_context()
+        kernel: Any = kc if kc is not None else _NULL_CONTEXT
+        context = _get_or_create_context(rc, kernel)
+        entry = _ListenerEntry(listener, context)
+        with self._listeners_lock:
+            self.listeners2[scope_id].add(entry)
+        leak_check = self._track_subscription()
 
         def cleanup():
-            self.listeners2[scope_id].remove((listener, context))
+            if leak_check is not None:
+                leak_check.resolved = True
+            with self._listeners_lock:
+                entries = self.listeners2.get(scope_id)
+                if entries is not None:
+                    entries.discard(entry)
+                    if not entries:
+                        self.listeners2.pop(scope_id, None)
 
         return cleanup
+
+    def _track_subscription(self) -> Optional[_SubscriptionLeakCheck]:
+        """Warn (once per call site) for subscriptions still alive when their kernel closes.
+
+        A subscription made inside a kernel whose cleanup is never called outlives
+        the kernel forever on a process-lifetime store: the listeners dict entry pins
+        the listener closure and everything it captures (see
+        docs/memory-usage-inspection.md, case study 4). Solara's own subscription
+        owners (auto-subscribe, use_sync_external_store) always clean up and mark
+        themselves with _managed_subscription(); anything else made while a kernel
+        context is current gets tracked and reported at kernel close if its cleanup
+        never ran.
+        """
+        if thread_local.managed_subscribe:
+            return None
+        if reacton.core.get_render_context(required=False) is not None:
+            # subscriptions made during a render (component bodies, effects) are
+            # component-managed: use_effect cleanups run on unmount and at close
+            return None
+        kernel_context = _get_fast_kernel_context()
+        if kernel_context is None:
+            return None
+        if kernel_context.id == "dummy":
+            # the app script itself runs in the short-lived dummy context; module-level
+            # subscriptions made there are process-lifetime by intent
+            return None
+        site = _app_call_site()
+        if site is None:
+            return None
+        leak_check = _SubscriptionLeakCheck(site, repr(self))
+        kernel_id = kernel_context.id
+        with _subscription_checks_lock:
+            checks = _pending_subscription_checks.get(kernel_id)
+            if checks is None:
+                is_first = True
+                checks = []
+                _pending_subscription_checks[kernel_id] = checks
+            else:
+                is_first = False
+            checks.append(leak_check)
+        if is_first:
+
+            def report():
+                with _subscription_checks_lock:
+                    pending = _pending_subscription_checks.pop(kernel_id, [])
+                for check in pending:
+                    if not check.resolved:
+                        _warn_once(
+                            check.site,
+                            f"A subscription to {check.store_name} made at {check.site} was still active when "
+                            "its kernel closed. Store the unsubscribe function returned by "
+                            "subscribe()/subscribe_change() and call it (e.g. from a use_effect cleanup), "
+                            "otherwise the listener and everything it captures leak for the lifetime of the process.",
+                        )
+
+            kernel_context.on_close(report)
+        return leak_check
+
+    def _copy_listeners(self, listeners: Dict[str, Set[Any]], scope_id: str) -> Set[Any]:
+        with self._listeners_lock:
+            return set(listeners.get(scope_id, ()))
 
     def fire(self, new: T, old: T):
         logger.info("value change from %s to %s, will fire events", old, new)
         scope_id = self._get_scope_key()
-        contexts = set()
-        for listener, context in self.listeners[scope_id].copy():
-            contexts.add(context)
-        for listener2, context in self.listeners2[scope_id].copy():
-            contexts.add(context)
+        # Copy under _listeners_lock and filter outside: Context.__hash__/__eq__ run Python
+        # code (where GC finalizers can mutate listeners) and .get avoids defaultdict growth.
+        contexts = {context for _, context in self._copy_listeners(self.listeners, scope_id)}
+        contexts.update(context for _, context in self._copy_listeners(self.listeners2, scope_id))
         if contexts:
-            for context in contexts:
-                with context or nullcontext():
-                    for listener, context_listener in self.listeners[scope_id].copy():
-                        if context == context_listener:
-                            listener(new)
-                    for listener2, context_listener in self.listeners2[scope_id].copy():
-                        if context == context_listener:
-                            listener2(new, old)
+            # Listener callbacks (and synchronous renders or effects triggered by
+            # Context.__exit__) must not register their reads on the caller's
+            # reactive_watch or reactive_used. Any nested Computed or component
+            # render entered inside a listener installs and restores its own.
+            prev_reactive_used = thread_local.reactive_used
+            prev_reactive_watch = thread_local.reactive_watch
+            thread_local.reactive_used = None
+            thread_local.reactive_watch = None
+            try:
+                for context in contexts:
+                    with context or nullcontext():
+                        for listener, listener_context in self._copy_listeners(self.listeners, scope_id):
+                            if listener_context == context:
+                                listener(new)
+                        for listener2, listener_context in self._copy_listeners(self.listeners2, scope_id):
+                            if listener_context == context:
+                                listener2(new, old)
+            finally:
+                thread_local.reactive_used = prev_reactive_used
+                thread_local.reactive_watch = prev_reactive_watch
 
     def update(self, _f=None, **kwargs):
         if _f is not None:
@@ -262,7 +510,9 @@ class KernelStore(ValueBase[S], ABC):
     _global_dict: Dict[str, S] = {}  # outside of solara context, this is used
     # we keep a counter per type, so the storage keys we generate are deterministic
     _type_counter: Dict[Any, int] = defaultdict(int)
-    scope_lock = threading.RLock()
+    # guards the shared, class-level _type_counter above; must stay class-level
+    # because the counter is shared across all instances
+    _type_counter_lock = threading.RLock()
 
     def __init__(self, key: str, equals: Callable[[Any, Any], bool] = equals_extra):
         super().__init__(equals=equals)
@@ -270,50 +520,117 @@ class KernelStore(ValueBase[S], ABC):
         self._global_dict = {}
         # since a set can trigger events, which can trigger new updates, we need a recursive lock
         self._lock = threading.RLock()
-        self.local = threading.local()
+        # guards lazy initialization of the value in the GLOBAL scope (the per-instance
+        # _global_dict). For a kernel scope the lock lives on the kernel context instead, keyed
+        # by storage_key (see _scope_init_lock), so the same reactive initializing in different
+        # kernels uses different locks and does not serialize.
+        self._init_lock = threading.RLock()
+        # monotonic time of the last "init lock seems stuck" warning, to throttle logging. This
+        # is per-instance (per reactive, shared across kernels) -- intentionally coarser than the
+        # lock, to bound log volume.
+        self._init_lock_warning_time: Optional[float] = None
 
     @property
     def lock(self):
         return self._lock
 
     def _get_scope_key(self):
-        scope_dict, scope_id = self._get_dict()
+        scope_dict, scope_id, context = self._get_dict()
         return scope_id
 
     def _get_dict(self):
-        scope_dict = self._global_dict
-        scope_id = "global"
-        if _using_solara_server():
-            import solara.server.kernel_context
-
-            try:
-                context = solara.server.kernel_context.get_current_context()
-            except RuntimeError:  # noqa
-                pass  # do we need to be more strict?
-            else:
-                scope_dict = cast(Dict[str, S], context.user_dicts)
-                scope_id = context.id
-        return cast(Dict[str, S], scope_dict), scope_id
+        # Resolve the scope once: the per-kernel user_dicts (plus the context, whose init_locks we
+        # use for locking) when inside a kernel, else the per-instance global dict. Returning the
+        # context here -- rather than re-resolving it for the lock -- keeps get()'s dict and lock
+        # from ever disagreeing.
+        context = _get_fast_kernel_context()
+        if context is not None:
+            return cast(Dict[str, S], context.user_dicts), context.id, context
+        return cast(Dict[str, S], self._global_dict), "global", None
 
     def peek(self):
         return self.get()
 
     def get(self):
-        scope_dict, scope_id = self._get_dict()
+        scope_dict, scope_id, context = self._get_dict()
         if self.storage_key not in scope_dict:
-            with self.scope_lock:
+            # The lock guarding lazy init of THIS reactive in THIS scope. For a kernel scope it
+            # lives on the context (keyed by storage_key, created on first access, dying with the
+            # context), so the same reactive initializing in different kernels uses different
+            # locks. For the global scope it is the per-instance lock.
+            lock = self._init_lock if context is None else context.init_locks[self.storage_key]
+            with self._init_lock_held(lock, scope_id):
                 if self.storage_key not in scope_dict:
                     # we assume immutable, so don't make a copy
-                    scope_dict[self.storage_key] = self.initial_value()
+                    scope_dict[self.storage_key] = self._restored_or_initial_value(context)
         return scope_dict[self.storage_key]
 
+    def _restored_or_initial_value(self, context) -> S:
+        # Restore seam for opt-in state persistence: when this kernel context carries a
+        # persistence manager holding a restored value for this key (attached after a backend
+        # takeover, see solara.state.persist), install that value instead of the default.
+        # Runs under the per-(variable, kernel) init lock: the manager hook does no I/O and
+        # fires no listeners, and the restored entry is consumed so a later clear() lazy-inits
+        # from the default again. Non-server/global scopes have context None and pay nothing.
+        if context is not None and context.state_persistence is not None:
+            restored, value = context.state_persistence.pop_restored(self.storage_key, self)
+            if restored:
+                return cast(S, value)
+        return self.initial_value()
+
+    @contextlib.contextmanager
+    def _init_lock_held(self, lock: threading.RLock, scope_id: str):
+        # Acquire the given lazy-init lock, then release it once initial_value() has run (acquire
+        # and release live together so they stay balanced, even when initial_value() raises). A
+        # non-positive (or NaN) init_lock_timeout disables the warning and waits indefinitely;
+        # otherwise we keep retrying, warning (throttled) when we seem stuck -- which usually means
+        # a deadlock or an unusually slow initial value.
+        timeout = solara.settings.storage.init_lock_timeout
+        if timeout > 0:
+            while not lock.acquire(timeout=timeout):
+                self._warn_init_lock_timeout(timeout, scope_id)
+        else:
+            lock.acquire()
+        try:
+            yield
+        finally:
+            lock.release()
+
+    def _warn_init_lock_timeout(self, timeout: float, scope_id: str):
+        now = time.monotonic()
+        cooldown = solara.settings.storage.init_lock_warning_cooldown
+        last = self._init_lock_warning_time
+        if last is not None and (now - last) < cooldown:
+            return
+        self._init_lock_warning_time = now
+        # Dump every thread's stack so the one stuck inside initial_value() is visible. Building
+        # the diagnostic must never break the retry loop, so fall back quietly on any problem.
+        try:
+            frames = sys._current_frames() if hasattr(sys, "_current_frames") else {}
+            stacks = "\n".join(f"Thread {ident}:\n" + "".join(traceback.format_stack(frame)) for ident, frame in frames.items())
+        except Exception:  # noqa
+            stacks = "<thread stacks unavailable>"
+        # error (not warning) is intentional: a multi-second init stall is a real production
+        # problem even though we keep retrying and usually recover.
+        logger.error(
+            "Timed out after %.1fs waiting to initialize reactive variable %r (scope=%r). This usually indicates a "
+            "deadlock (an initial value or factory blocking on a lock held by the initializing thread) or an unusually "
+            "slow initial value. Still retrying; further warnings for this variable (across all kernels) are suppressed "
+            "for %.0fs.\nThread stacks:\n%s",
+            timeout,
+            self.storage_key,
+            scope_id,
+            cooldown,
+            stacks,
+        )
+
     def clear(self):
-        scope_dict, scope_id = self._get_dict()
+        scope_dict, scope_id, context = self._get_dict()
         if self.storage_key in scope_dict:
             del scope_dict[self.storage_key]
 
     def set(self, value: S):
-        scope_dict, scope_id = self._get_dict()
+        scope_dict, scope_id, context = self._get_dict()
         if not solara.settings.main.allow_global_context and scope_id == "global":
             raise RuntimeError(
                 f"No kernel context found, and global context is not allowed for task, context key was {solara.server.kernel_context.get_current_thread_key()}"
@@ -420,7 +737,7 @@ reactive_df = solara.reactive(df, equals=solara.util.equals_pickle)
                 self._mutation_detection = False
         cls = type(default_value)
         if key is None:
-            with KernelStoreValue.scope_lock:
+            with KernelStore._type_counter_lock:
                 index = self._type_counter[cls]
                 self._type_counter[cls] += 1
             key = cls.__module__ + ":" + cls.__name__ + ":" + str(index)
@@ -453,7 +770,7 @@ def _create_key_callable(f: Callable):
         prefix = f.__qualname__
     except Exception:
         prefix = repr(f)
-    with KernelStore.scope_lock:
+    with KernelStore._type_counter_lock:
         index = KernelStore._type_counter[prefix]
         KernelStore._type_counter[prefix] += 1
     try:
@@ -502,19 +819,94 @@ def _call_storage_factory(default_value: S, key=None, equals=None) -> ValueBase[
 class Reactive(ValueBase[S]):
     _storage: ValueBase[S]
 
-    def __init__(self, default_value: Union[S, ValueBase[S]], key=None, equals=None):
+    def __init__(self, default_value: Union[S, ValueBase[S]], key=None, equals=None, persist: Union[bool, "PersistConfig"] = False):
         super().__init__()
+        self._persist_config: Optional["PersistConfig"] = None
+        self._persist_derived = False
+        # persist=True in a class body: the key is resolved in __set_name__ (module:Owner.attr)
+        self._persist_pending = False
+        if persist:
+            key = self._init_persist(default_value, key, persist)
         if not isinstance(default_value, ValueBase):
             self._storage = _call_storage_factory(default_value, key=key, equals=equals)
         else:
             self._storage = default_value
+        self._fast_ks: Optional[KernelStore[S]] = cast(KernelStore[S], self._storage) if type(self._storage) in (KernelStoreValue, KernelStoreFactory) else None
+        if self._persist_config is not None:
+            self._register_persist(key)
         self.__post__init__()
         self._name = None
         self._owner = None
 
+    def _init_persist(self, default_value, key: Optional[str], persist: "Union[bool, PersistConfig]") -> Optional[str]:
+        # Resolve the persistence key: explicit key= (or PersistConfig.key) wins; otherwise it
+        # is derived from the definition site (raising PersistKeyError on anything ambiguous -
+        # that error message is the specified UX). The resolved key becomes the storage_key of
+        # the underlying store, so restored state lands on the right variable cross-process.
+        from solara.state import derive
+        from solara.state.persist import PersistConfig
+
+        if isinstance(default_value, ValueBase):
+            raise ValueError("persist= cannot be combined with a custom store, pass a plain default value instead")
+        config = PersistConfig() if persist is True else persist
+        if not isinstance(config, PersistConfig):
+            raise TypeError(f"persist must be True/False or a solara.PersistConfig, not {persist!r}")
+        self._persist_config = config
+        if key is None:
+            key = config.key
+        if key is None:
+            try:
+                key = derive.derive_key()
+            except derive.PersistKeyError as exception:
+                if getattr(exception, "reason", None) == derive.REASON_CLASS_BODY:
+                    # a class attribute: __set_name__ (called when the class body completes)
+                    # resolves the key to module:Owner.attr; until then we are pending
+                    self._persist_pending = True
+                    return None
+                raise
+            self._persist_derived = True
+        return key
+
+    def _register_persist(self, key: Optional[str]) -> None:
+        from solara.state import persist as state_persist
+
+        frame = _find_outside_solara_frame()
+        source = (frame.f_code.co_filename, frame.f_lineno, 0) if frame is not None else ("<unknown>", 0, 0)
+        assert self._persist_config is not None
+        if self._persist_pending:
+            state_persist.register_pending(self, source)
+        else:
+            assert key is not None
+            state_persist.register_persisted_reactive(key, self._persist_config, self, source, derived=self._persist_derived)
+
     def __set_name__(self, owner, name):
         self._name = name
         self._owner = owner
+        if getattr(self, "_persist_pending", False):
+            self._resolve_persist_key_for_class_attribute(owner, name)
+
+    def _resolve_persist_key_for_class_attribute(self, owner, name):
+        from solara.state import derive
+        from solara.state import persist as state_persist
+
+        key = derive.derive_key_for_class_attribute(owner, name)
+        storage = self._storage
+        kernel_store = storage if isinstance(storage, KernelStore) else getattr(storage, "_storage", None)
+        if not isinstance(kernel_store, KernelStore):
+            raise derive.PersistKeyError(
+                f"cannot re-key the storage of persisted class attribute {owner.__qualname__}.{name}: "
+                f"unsupported storage type {type(storage).__name__}; give an explicit key= instead"
+            )
+        # Re-key before any kernel use: user_dicts fill lazily and the class body has just
+        # finished executing, so nothing can have read this reactive under the temporary key
+        # yet (cheaply verifiable only for the global scope).
+        assert kernel_store.storage_key not in kernel_store._global_dict, "reactive was read before __set_name__ resolved its persistence key"
+        kernel_store.storage_key = key
+        self._persist_pending = False
+        assert self._persist_config is not None
+        frame = _find_outside_solara_frame()
+        source = (frame.f_code.co_filename, frame.f_lineno, 0) if frame is not None else ("<unknown>", 0, 0)
+        state_persist.resolve_pending(self, key, self._persist_config, source)
 
     def __repr__(self):
         value = self.peek()
@@ -552,10 +944,24 @@ class Reactive(ValueBase[S]):
         if thread_local.reactive_watch is not None:
             thread_local.reactive_watch(self)
         # peek to avoid parents also adding themselves to the reactive_used set
+        ks = self._fast_ks
+        if ks is not None:
+            ctx = _get_fast_kernel_context()
+            scope_dict = ctx.user_dicts if ctx is not None else ks._global_dict
+            val = scope_dict.get(ks.storage_key, _MISSING)
+            if val is not _MISSING:
+                return cast(S, val)
         return self._storage.peek()
 
     def peek(self) -> S:
         """Return the value without automatically subscribing to listeners."""
+        ks = self._fast_ks
+        if ks is not None:
+            ctx = _get_fast_kernel_context()
+            scope_dict = ctx.user_dicts if ctx is not None else ks._global_dict
+            val = scope_dict.get(ks.storage_key, _MISSING)
+            if val is not _MISSING:
+                return cast(S, val)
         return self._storage.peek()
 
     def subscribe(self, listener: Callable[[S], None], scope: Optional[ContextManager] = None):
@@ -571,22 +977,59 @@ class Reactive(ValueBase[S]):
         return Computed(func, key=f.__qualname__)
 
 
+def _on_kernel_start_scoped_to_creator(f: Callable[[], Optional[Callable[[], None]]]) -> Callable[[], None]:
+    """on_kernel_start, but scoped to the creating kernel when there is one.
+
+    Module-level Singleton/Computed instances register at import time (no kernel
+    context) and live for the process — a process-global registration is right.
+    Instances created inside a kernel (a Computed in a component body, use_task's
+    Singleton) must not outlive it: unregister when that kernel closes. The
+    lifecycle cleanup is idempotent, so an earlier unmount cleanup (use_task) and
+    the kernel-close unregistration can both run.
+
+    The app script itself runs inside the short-lived "dummy" kernel context
+    (solara.server.app), so module-level instances of an app ARE created inside
+    a kernel — scoping to the dummy context would unregister every module-level
+    reset the moment startup finishes (and break hot reload). Skip it.
+    """
+    import solara.lifecycle
+
+    cleanup = solara.lifecycle.on_kernel_start(f)
+    if _using_solara_server():
+        import solara.server.kernel_context
+
+        if solara.server.kernel_context.has_current_context():
+            context = solara.server.kernel_context.get_current_context()
+            if context.id != "dummy":
+                context.on_close(cleanup)
+    return cleanup
+
+
 class Singleton(Reactive[S]):
     _storage: KernelStore[S]
 
     def __init__(self, factory: Callable[[], S], key=None):
-        import solara.lifecycle
-
         super().__init__(KernelStoreFactory(factory, key=key))
 
-        # reset on kernel restart (e.g. hot reload)
+        # reset on kernel restart (e.g. hot reload). The closure holds self weakly: self keeps the
+        # registration, so a strong reference would make a cycle that only the garbage collector frees.
+        self_ref = weakref.ref(self)
+
         def reset():
             def cleanup():
-                self._storage.clear()
+                s = self_ref()
+                if s is not None:
+                    s._storage.clear()
 
             return cleanup
 
-        solara.lifecycle.on_kernel_start(reset)
+        # the registration appends to a process-global list, pinning self (and, through the
+        # kernel store, the per-kernel values) forever. Fine for module-level singletons -
+        # the module pins them anyway - but per-component-instance singletons (use_task)
+        # must call this cleanup on unmount or every mount leaks until process exit.
+        # Instances created INSIDE a kernel additionally unregister at kernel close
+        # (unmount cleanups don't run when the whole kernel goes away).
+        self._on_kernel_start_cleanup = _on_kernel_start_scoped_to_creator(reset)
 
     def __set__(self, obj, value):
         raise AttributeError("Can't set a singleton")
@@ -596,13 +1039,27 @@ class Computed(Reactive[S]):
     _storage: KernelStore[S]
 
     def __init__(self, f: Callable[[], S], key=None):
-        import solara.lifecycle
-
+        if reacton.core.get_render_context(required=False) is not None:
+            site = _app_call_site()
+            if site is not None:
+                _warn_once(
+                    site,
+                    f"A Computed was created during a render ({site}). This creates a new Computed — and new "
+                    "registrations and subscriptions — on every render. Create it at module level, or use "
+                    "use_memo for values derived inside a component.",
+                )
         self.f = f
+        # The closures below are stored on self (directly or through its stores), so they hold self
+        # weakly: a strong reference would make a cycle that only the garbage collector can free.
+        self_ref = weakref.ref(self)
 
         def on_change(*ignore):
-            with self._auto_subscriber.value:
-                self.set(f())
+            s = self_ref()
+            if s is None:
+                return
+            with s._auto_subscriber.peek():
+                value = f()
+            s.set(value)
 
         import functools
 
@@ -610,20 +1067,27 @@ class Computed(Reactive[S]):
 
         @functools.wraps(f)
         def factory():
-            v = self._auto_subscriber.value
+            s = self_ref()
+            assert s is not None, "a Computed's store outlived the Computed"
+            v = s._auto_subscriber.value
             with v:
                 return f()
 
         super().__init__(KernelStoreFactory(factory, key=key))
 
-        # reset on kernel restart (e.g. hot reload)
+        # reset on kernel restart (e.g. hot reload). Keep the cleanup (a discarded
+        # one can never be called: a Computed created inside a component pinned
+        # itself, its closures and their captures in the process-global list forever)
+        # and unregister at kernel close for kernel-created instances.
         def reset():
             def cleanup():
-                self._storage.clear()
+                s = self_ref()
+                if s is not None:
+                    s._storage.clear()
 
             return cleanup
 
-        solara.lifecycle.on_kernel_start(reset)
+        self._on_kernel_start_cleanup = _on_kernel_start_scoped_to_creator(reset)
 
     def __repr__(self):
         value = super().__repr__()
@@ -872,71 +1336,118 @@ class FieldItem(FieldBase):
 
 
 class AutoSubscribeContextManagerBase:
-    # a render loop might trigger a new render loop of a differtent render context
-    # so we want to save, and restore the current reactive_used
+    # Last run's reactive_used set, kept for inspection and tests (not used for tracking).
     reactive_used: Optional[Set[ValueBase]] = None
     subscribed: Dict[ValueBase, Callable]
-    subscribed_previous_run: Dict[ValueBase, Callable]
     on_change: Callable[[], None]
-    previous_reactive_watch: Optional[Callable[["ValueBase"], None]] = None
 
     def __init__(self):
         self.subscribed = {}
-        self.subscribed_previous_run = {}
         self.on_change = lambda: None
-
-    def unsubscribe_previous(self):
-        removed = set(self.subscribed_previous_run or set()) - set(self.subscribed)
-        if removed:
-            for reactive in removed:
-                unsubscribe = self.subscribed_previous_run[reactive]
-                unsubscribe()
-                del self.subscribed_previous_run[reactive]
-
-    def add(self, reactive: ValueBase):
-        relevant_reactive = reactive
-        if isinstance(reactive, ValueSubField):
-            root = reactive._root
-            if root in self.subscribed or root in self.subscribed_previous_run:
-                # we already subscribed to this reactive's root
-                return
-            else:
-                # we are subscribing to this reactive's root
-                pass
-
-        # TODO: we could see if we are the root of any of the subscribed fields,
-        # and remove that field.
-        if relevant_reactive not in self.subscribed:
-            if relevant_reactive not in self.subscribed_previous_run:
-                unsubscribe = relevant_reactive.subscribe_change(lambda *args: self.on_change())
-                self.subscribed[relevant_reactive] = unsubscribe
-            else:
-                self.subscribed[relevant_reactive] = self.subscribed_previous_run[relevant_reactive]
+        # A Computed has one instance that all threads share, and it can recompute on several
+        # threads at once. What a thread has to restore lives on that thread (see
+        # ThreadLocal.auto_subscribe_stack), the rest is shared and guarded by this lock.
+        self._lock = threading.Lock()
+        # active runs keyed by id(run_set); mutated only under self._lock
+        self._runs: Dict[int, Set[ValueBase]] = {}
+        # dependencies of the newest run (by start order) that completed without raising;
+        # kept on failing or older overlapping runs so changes still trigger a recompute
+        self._last_succeeded: Set[ValueBase] = set()
+        self._last_succeeded_seq = 0
+        # dependencies of the newest (by start order) run that exited, failed or not
+        self._latest: Set[ValueBase] = set()
+        self._latest_seq = 0
+        self._seq = 0
+        self._closed = False
 
     def unsubscribe_all(self):
-        for reactive in self.subscribed:
-            unsubscribe = self.subscribed[reactive]
+        """Unsubscribe everything: the owner's end-of-life cleanup (unmount or kernel close)."""
+        with self._lock:
+            self._closed = True
+            subscribed = self.subscribed
+            self.subscribed = {}
+            self._runs.clear()
+            self._last_succeeded = set()
+            self._latest = set()
+            self.reactive_used = None
+        for unsubscribe in subscribed.values():
+            unsubscribe()
+
+    def add(self, reactive: ValueBase):
+        stack = thread_local.auto_subscribe_stack
+        run_set = stack[-1][3] if (stack and stack[-1][2] is self) else None
+        with self._lock:
+            if self._closed:
+                return
+            if run_set is not None:
+                run_set.add(reactive)
+            if isinstance(reactive, ValueSubField):
+                if run_set is not None:
+                    if reactive._root in run_set:
+                        # this run already subscribed to this reactive's root
+                        return
+                elif reactive._root in self.subscribed:
+                    # direct add() outside a run: root is already subscribed
+                    return
+            if reactive in self.subscribed:
+                return
+
+        with _managed_subscription():
+            unsubscribe = reactive.subscribe_change(lambda *args: self.on_change())
+        discard = False
+        with self._lock:
+            if self._closed or reactive in self.subscribed:
+                discard = True
+            else:
+                self.subscribed[reactive] = unsubscribe
+        if discard:
             unsubscribe()
 
     def __enter__(self):
-        self.subscribed = {}
-        self.reactive_used_before = thread_local.reactive_used
-        self.previous_reactive_watch = thread_local.reactive_watch
+        run_set: Set[ValueBase] = set()
+        reactive_used: Set[ValueBase] = set()
+        with self._lock:
+            self._seq += 1
+            seq = self._seq
+            if not self._closed:
+                self._runs[id(run_set)] = run_set
+                self.reactive_used = reactive_used
+        thread_local.auto_subscribe_stack.append((thread_local.reactive_used, thread_local.reactive_watch, self, run_set, seq))
         thread_local.reactive_watch = self.add
-        self.reactive_used = thread_local.reactive_used = set()
+        thread_local.reactive_used = reactive_used
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        thread_local.reactive_used = self.reactive_used_before
-        thread_local.reactive_watch = self.previous_reactive_watch
-        self.unsubscribe_previous()
-        self.subscribed_previous_run = self.subscribed.copy()
-        # Clear saved references to avoid preventing garbage collection.
-        # Without this, a Computed's AutoSubscribeContextManager retains
-        # previous_reactive_watch (a bound method from the component's
-        # AutoSubscribeContextManagerReacton), which transitively keeps
-        # the _RenderContext alive through closure cells.
-        self.previous_reactive_watch = None
-        self.reactive_used_before = None
+        prev_used, prev_watch, mgr, run_set, seq = thread_local.auto_subscribe_stack.pop()
+        assert mgr is self
+        thread_local.reactive_used = prev_used
+        thread_local.reactive_watch = prev_watch
+        with self._lock:
+            self._runs.pop(id(run_set), None)
+            if self._closed:
+                return
+            if exc_type is None and seq > self._last_succeeded_seq:
+                self._last_succeeded_seq, self._last_succeeded = seq, run_set
+            if seq > self._latest_seq:
+                self._latest_seq, self._latest = seq, run_set
+            # keep what still-running runs read, plus the newest succeeded and the newest exited run:
+            # an older or failing run that exits last must not prune them
+            active_sets = (run_set, self._last_succeeded, self._latest, *self._runs.values())
+            still_used = set().union(*active_sets)
+            removed = [
+                reactive
+                for reactive in self.subscribed
+                # a subscription to the root also covers its fields, unless another active run
+                # read only the field and not the root
+                if reactive not in still_used
+                or (
+                    isinstance(reactive, ValueSubField)
+                    and reactive._root in still_used
+                    and not any(reactive in s and reactive._root not in s for s in active_sets)
+                )
+            ]
+            unsubscribes = [self.subscribed.pop(reactive) for reactive in removed]
+        for unsubscribe in unsubscribes:
+            unsubscribe()
 
 
 class Context:
@@ -1015,44 +1526,51 @@ class Context:
 class AutoSubscribeContextManagerReacton(AutoSubscribeContextManagerBase):
     def __init__(self, element: solara.Element):
         self.element = element
+        self._set_counter: Optional[Callable[[Callable[[int], int]], None]] = None
         super().__init__()
+        self.on_change = self._force_update
+
+    def _force_update(self):
+        # can we do just x+1 to collapse multiple updates into one?
+        if logger.isEnabledFor(logging.INFO):
+            frame = _find_outside_solara_frame()
+            if frame is not None:
+                tb = inspect.getframeinfo(frame)
+            else:
+                tb = None
+            if tb is not None and tb.code_context:
+                code = tb.code_context[0]
+                hint = f"\n{tb.filename}:{tb.lineno}\n{code.rstrip()}"
+            else:
+                hint = "<No code context available>"
+            logger.info("A rerender was triggered by: %s", hint)
+
+        if self._set_counter is not None:
+            self._set_counter(_increment_counter)
+
+    def _on_close(self):
+        return self.unsubscribe_all
 
     def __enter__(self):
-        _, set_counter = solara.use_state(0, key="auto_subscribe_force_update_counter")
-
-        def force_update():
-            # can we do just x+1 to collapse multiple updates into one?
-            if logger.isEnabledFor(logging.INFO):
-                frame = _find_outside_solara_frame()
-                if frame is not None:
-                    tb = inspect.getframeinfo(frame)
-                else:
-                    tb = None
-                if tb is not None and tb.code_context:
-                    code = tb.code_context[0]
-                    hint = f"\n{tb.filename}:{tb.lineno}\n{code.rstrip()}"
-                else:
-                    hint = "<No code context available>"
-                logger.info("A rerender was triggered by: %s", hint)
-
-            set_counter(lambda x: x + 1)
-
+        _, self._set_counter = solara.use_state(0, key="auto_subscribe_force_update_counter")
+        solara.use_effect(self._on_close, [])
         super().__enter__()
-        self.on_change = force_update
-
-        def on_close():
-            def cleanup():
-                self.unsubscribe_all()
-
-            return cleanup
-
-        solara.use_effect(on_close, [])
 
 
 class AutoSubscribeContextManager(AutoSubscribeContextManagerBase):
     def __init__(self, on_change: Callable[[], None]):
         super().__init__()
         self.on_change = on_change
+        # This instance owns its subscriptions, and (for Computed) is created once
+        # per kernel: unsubscribe when that kernel closes, or every kernel leaves
+        # its subscriptions — pinning the on_change closure and everything it
+        # captures — behind on process-lifetime stores, forever
+        # (docs/memory-usage-inspection.md, case study 4).
+        if _using_solara_server():
+            import solara.server.kernel_context
+
+            if solara.server.kernel_context.has_current_context():
+                solara.server.kernel_context.get_current_context().on_close(self.unsubscribe_all)
 
 
 # alias for compatibility

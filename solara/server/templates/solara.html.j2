@@ -9,13 +9,24 @@
     <link rel="icon" type="image/png" sizes="any" href="{{root_path}}/static/assets/favicon.png">
     <link rel="icon" type="image/svg+xml" href="{{root_path}}/static/assets/favicon.svg">
 
+    {% for url in resources.module_urls -%}
+    {# start fetching ES modules (ipyvue.define_module) while the kernel starts #}
+    <link rel="modulepreload" href="{{ url }}" />
+    {% endfor -%}
+    {# Keep preload URLs and query hashes in sync with requirejs.config (map + urlArgs) below #}
+    {% if 'jupyter-vue/extension' in resources.nbextensions -%}
+    <link rel="preload" as="script" href="{{jupyter_root_path.rstrip('/')}}/nbextensions/jupyter-vue/nodeps.js{% if resources.nbextensions_hashes.get('jupyter-vue/extension') %}?{{ resources.nbextensions_hashes['jupyter-vue/extension'] }}{% endif %}" />
+    {% endif -%}
+    {% if 'jupyter-vuetify/extension' in resources.nbextensions -%}
+    <link rel="preload" as="script" href="{{jupyter_root_path.rstrip('/')}}/nbextensions/jupyter-vuetify/nodeps.js{% if resources.nbextensions_hashes.get('jupyter-vuetify/extension') %}?{{ resources.nbextensions_hashes['jupyter-vuetify/extension'] }}{% endif %}" />
+    {% endif -%}
     {% block header %}
 
     {{ pre_rendered_css | safe }}
     {% if vue3 == True %}
-    <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.0.2/dist/main{{ipywidget_major_version}}.css" rel="stylesheet" class="solara-template-css"></link>
+    <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/main{{ipywidget_major_version}}.css" rel="stylesheet" class="solara-template-css"></link>
     {% else %}
-    <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.0.3/dist/main{{ipywidget_major_version}}.css" rel="stylesheet" class="solara-template-css"></link>
+    <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/main{{ipywidget_major_version}}.css" rel="stylesheet" class="solara-template-css"></link>
     {% endif %}
 
 
@@ -27,11 +38,105 @@
     {{ resources.include_css("/static/assets/style.css") }}
     <style id="jupyter-theme-css" class="solara-template-css">
     </style>
+    <style class="solara-template-css">
+    .solara-disconnect-indicator {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 100002;
+        pointer-events: none;
+    }
+
+    .solara-disconnect-bar {
+        position: relative;
+        width: 100%;
+        height: 3px;
+        overflow: hidden;
+        background: var(--solara-disconnect-track, rgba(245, 158, 11, 0.22));
+    }
+
+    .solara-disconnect-bar-fill {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 38%;
+        background: var(--solara-disconnect-accent, #f59e0b);
+        border-radius: 2px;
+        animation: solara-disconnect-bar-slide 1.4s ease-in-out infinite;
+    }
+
+    .solara-disconnect-pill {
+        position: fixed;
+        top: 10px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.2;
+        background: var(--solara-disconnect-bg, rgba(255, 251, 235, 0.96));
+        color: var(--solara-disconnect-color, #92400e);
+        border: 1px solid var(--solara-disconnect-border, rgba(217, 119, 6, 0.28));
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        animation: solara-disconnect-pill-in 180ms ease-out;
+    }
+
+    .theme--dark .solara-disconnect-pill,
+    .v-theme--dark .solara-disconnect-pill {
+        background: var(--solara-disconnect-bg, rgba(41, 37, 36, 0.94));
+        color: var(--solara-disconnect-color, #fde68a);
+        border-color: var(--solara-disconnect-border, rgba(245, 158, 11, 0.35));
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    }
+
+    .solara-disconnect-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--solara-disconnect-accent, #f59e0b);
+        flex-shrink: 0;
+        animation: solara-disconnect-dot-pulse 1.4s ease-in-out infinite;
+    }
+
+    @keyframes solara-disconnect-bar-slide {
+        0% { transform: translateX(-100%); }
+        100% { transform: translateX(365%); }
+    }
+
+    @keyframes solara-disconnect-pill-in {
+        from { opacity: 0; transform: translate(-50%, -6px); }
+        to { opacity: 1; transform: translate(-50%, 0); }
+    }
+
+    @keyframes solara-disconnect-dot-pulse {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.35; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .solara-disconnect-bar-fill {
+            width: 100%;
+            animation: none;
+        }
+        .solara-disconnect-pill,
+        .solara-disconnect-dot {
+            animation: none;
+        }
+    }
+    </style>
     {{ resources.include_css("/static/assets/custom.css") }}
 
     <script id="jupyter-config-data" type="application/json">
     {
-        "baseUrl": "{{jupyter_root_path}}/",
+        "baseUrl": {{ (jupyter_root_path ~ "/") | tojson | safe }},
         "kernelId": "1234"
     }
     </script>
@@ -58,21 +163,46 @@
 {% raw -%}
 <script type="x-template" id="vue-app-template" style="display: none">
     <v-app :key="forceUpdateTrigger" :class="loadingPage ? 'solara-page-loading' : ''">
-        <v-progress-linear :style="{visibility: (kernelBusyLong && isMounted) ? 'visible' : 'hidden'}" indeterminate
+        <v-progress-linear :style="{visibility: (kernelBusyLong && isMounted && disconnectStage === 'none') ? 'visible' : 'hidden'}"
+            :indeterminate="kernelBusyLong && isMounted && disconnectStage === 'none'"
             absolute></v-progress-linear>
-        <v-alert v-if="needsRefresh || cancelAutoRefresh" type="warning" border="left"
+        <div v-if="disconnectStage === 'subtle' && !remounting" class="solara-disconnect-indicator" role="status" aria-live="polite">
+            <div class="solara-disconnect-bar">
+                <div class="solara-disconnect-bar-fill"></div>
+            </div>
+            <div class="solara-disconnect-pill">
+                <span class="solara-disconnect-dot" aria-hidden="true"></span>
+                <span>Reconnecting…</span>
+            </div>
+        </div>
+        <v-alert v-if="needsRefresh || cancelAutoRefresh" type="warning" :border="vue3 ? 'start' : 'left'"
             style="position: absolute; right: 0px; z-index: 100; left: 0px;">
-            App is disconnected, and may not function properly. Please refresh the page.
+            <!-- vuetify 2 shows the same message in the refresh dialog below, so keep
+                 the generic text there to avoid saying it twice -->
+            <span v-if="vue3 && needsRefresh">Could not restore session. Please refresh the page.</span>
+            <span v-else>App is disconnected, and may not function properly. Please refresh the page.</span>
         </v-alert>
         {% endraw -%}
         {# {% include "transition-domino.html" %} #}
         {% include "loader-" ~ theme.loader ~ ".html" %}
-        <v-overlay style="z-index: 100002;" :value="(connectionStatus != 'connected') & wasConnected">
+        <!-- v-if keeps the Vue 3 overlay out of the DOM during initial solara.renderKatex(),
+             whose auto-render replaces empty text-node fragment anchors in document. -->
+        <v-overlay v-if="disconnectStage === 'overlay'" style="z-index: 100002;" v-bind="vue3 ? { modelValue: disconnectStage === 'overlay' } : { value: disconnectStage === 'overlay' }">
             <v-progress-circular indeterminate size="128" style="text-align: center;">Server
                 disconnected.</v-progress-circular>
         </v-overlay>
 
-        <v-dialog v-model="needsRefresh" width="500">
+        <!-- soft-remount indicator (§6.2/§6.3): while the app re-runs on the new instance the mount
+             point is withheld from the DOM (see the loader templates), so we show a spinner here
+             instead of letting the empty mount-point placeholder flash through. Not the full loader. -->
+        <v-overlay style="z-index: 100001;" v-bind="vue3 ? { modelValue: remounting } : { value: remounting }" opacity="0.9">
+            <div style="text-align: center;">
+                <v-progress-circular indeterminate size="64" width="4"></v-progress-circular>
+                <div style="margin-top: 16px;">Restoring session…</div>
+            </div>
+        </v-overlay>
+
+        <v-dialog v-if="!vue3" v-model="needsRefresh" width="500">
             <v-card>
                 <v-card-title class="text-h5 grey lighten-2">Please refresh the page</v-card-title>
 
@@ -226,19 +356,34 @@
         }
     </script>
     {% block after_pre_rendered_html %}{% endblock %}
+    {{ resources.include_js("/static/assets/theme.js") }}
+    <script>
+        // Start fetching the active theme CSS after theme hooks/overrides, but before the blocking
+        // solara-vuetify-app bundle. Versioned with the content hash so the server can mark them immutable.
+        const themeCssUrls = {{ {"light": resources.versioned_asset_url("/static/assets/theme-light.css"), "dark": resources.versioned_asset_url("/static/assets/theme-dark.css")} | tojson | safe }};
+        let themeCssRequestId = 0;
+        async function changeThemeCSS(theme) {
+            const requestId = ++themeCssRequestId;
+            let css = await fetch(themeCssUrls[theme]).then(r => r.text());
+            if (requestId === themeCssRequestId) {
+                document.getElementById('jupyter-theme-css').innerHTML = css;
+            }
+        }
+        changeThemeCSS(inDarkMode() ? 'dark' : 'light');
+    </script>
     {% if vue3 == True %}
-        <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.0.2/dist/fonts.css" rel="stylesheet"></link>
+        <link href="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/fonts.css" rel="stylesheet"></link>
         {% if production %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.0.2/dist/solara-vuetify-app{{ipywidget_major_version}}.min.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/solara-vuetify-app{{ipywidget_major_version}}.min.js"></script>
         {% else %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.0.2/dist/solara-vuetify-app{{ipywidget_major_version}}.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify3-app@5.2.1/dist/solara-vuetify-app{{ipywidget_major_version}}.js"></script>
         {% endif %}
     {% else %}
-        <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.0.3/dist/fonts.css" rel="stylesheet" fetchpriority="low"></link>
+        <link href="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/fonts.css" rel="stylesheet" fetchpriority="low"></link>
         {% if production %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify-app@10.0.3/dist/solara-vuetify-app{{ipywidget_major_version}}.min.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/solara-vuetify-app{{ipywidget_major_version}}.min.js"></script>
         {% else %}
-        <script src="{{cdn}}/@widgetti/solara-vuetify-app@10.0.3/dist/solara-vuetify-app{{ipywidget_major_version}}.js"></script>
+        <script src="{{cdn}}/@widgetti/solara-vuetify-app@10.1.2/dist/solara-vuetify-app{{ipywidget_major_version}}.js"></script>
         {% endif %}
     {% endif %}
     <script>
@@ -246,21 +391,20 @@
         solara.jupyterRootPath = {{ jupyter_root_path | tojson | safe}};
         solara.cdn = {{ cdn | tojson | safe }};
         solara.forceRefresh = {{ force_refresh | tojson | safe }};
+        // opaque asset hash; compared against the app-status reply on reconnect to decide
+        // soft-remount vs hard-refresh (design §6.1)
+        solara.clientVersion = {{ client_version | tojson | safe }};
+        // Staged disconnect UI delays (ms): silent first, then subtle top indicator, then full overlay.
+        solara.disconnectSubtleDelayMs = 1000;
+        solara.disconnectOverlayDelayMs = 5000;
         // the vue templates expect it to not have a trailing slash
         solara.cdn = solara.cdn.replace(/\/$/, '');
         // keep this for backwards compatibility
         window.solara_cdn = solara.cdn;
         console.log("solara config", {rootPath: solara.rootPath, jupyterRootPath: solara.jupyterRootPath, cdn: solara.cdn});
-
-        async function changeThemeCSS(theme) {
-            let css = await fetch(`${solara.rootPath}/static/assets/theme-${theme}.css`).then(r => r.text());
-            document.getElementById('jupyter-theme-css').innerHTML = css;
-        }
-        changeThemeCSS(inDarkMode() ? 'dark' : 'light');
     </script>
 
     {{ resources.include_js("/static/assets/custom.js") }}
-    {{ resources.include_js("/static/assets/theme.js") }}
 
     <script src="{{cdn}}/requirejs@2.3.6/require.js" crossorigin="anonymous">
     </script>
@@ -304,17 +448,46 @@
             },
             mounted() {
                 document.querySelector('#app').removeAttribute("style");
+                const setVuetifyTheme = (dark) => {
+                    if (Vue.version.startsWith('3')) {
+                        const name = this.$vuetify.theme.global.name;
+                        if (name && typeof name === 'object') {
+                            name.value = dark ? 'dark' : 'light';
+                        } else {
+                            this.$vuetify.theme.global.name = dark ? 'dark' : 'light';
+                        }
+                    } else {
+                        this.$vuetify.theme.dark = dark;
+                    }
+                };
+                setVuetifyTheme(inDarkMode());
                 // listen to change in preferred color scheme (e.g if choosing dark in OSX)
                 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', event => {
-                    this.$vuetify.theme.dark = inDarkMode();
+                    setVuetifyTheme(inDarkMode());
                 });
                 document.getElementById('pre-render-theme').remove();
             },
+            computed: {
+                isDisconnected() {
+                    return (this.connectionStatus != 'connected') && this.wasConnected && !this.needsRefresh && !this.cancelAutoRefresh;
+                },
+            },
+            beforeDestroy() {
+                this.clearDisconnectTimers();
+            },
+            beforeUnmount() {
+                this.clearDisconnectTimers();
+            },
             methods: {
-                stateReset() {
-                    console.log('reset')
-                    msg = { "type": "state_reset", "reason": "user command" }
-                    wsWatchdog.send(JSON.stringify(msg))
+                clearDisconnectTimers() {
+                    if (this._disconnectSubtleTimer) {
+                        clearTimeout(this._disconnectSubtleTimer);
+                        this._disconnectSubtleTimer = null;
+                    }
+                    if (this._disconnectOverlayTimer) {
+                        clearTimeout(this._disconnectOverlayTimer);
+                        this._disconnectOverlayTimer = null;
+                    }
                 },
                 setCancelAutoRefresh() {
                     this.needsRefresh = false;
@@ -325,6 +498,40 @@
                 },
             },
             watch: {
+                isDisconnected: function (disconnected) {
+                    this.clearDisconnectTimers();
+                    if (!disconnected) {
+                        this.disconnectStage = 'none';
+                        return;
+                    }
+                    const subtleDelay = Number.isFinite(solara.disconnectSubtleDelayMs) ? Math.max(0, solara.disconnectSubtleDelayMs) : 1000;
+                    const overlayDelay = Number.isFinite(solara.disconnectOverlayDelayMs) ? Math.max(0, solara.disconnectOverlayDelayMs) : 5000;
+                    if (overlayDelay <= 0) {
+                        this.disconnectStage = 'overlay';
+                        return;
+                    }
+                    if (subtleDelay < overlayDelay) {
+                        if (subtleDelay <= 0) {
+                            this.disconnectStage = 'subtle';
+                        } else {
+                            this.disconnectStage = 'none';
+                            this._disconnectSubtleTimer = setTimeout(() => {
+                                this._disconnectSubtleTimer = null;
+                                if (this.isDisconnected && this.disconnectStage === 'none') {
+                                    this.disconnectStage = 'subtle';
+                                }
+                            }, subtleDelay);
+                        }
+                    } else {
+                        this.disconnectStage = 'none';
+                    }
+                    this._disconnectOverlayTimer = setTimeout(() => {
+                        this._disconnectOverlayTimer = null;
+                        if (this.isDisconnected) {
+                            this.disconnectStage = 'overlay';
+                        }
+                    }, overlayDelay);
+                },
                 kernelBusy: function (value) {
                     if(this._lastBusyTimer) {
                         clearTimeout(this._lastBusyTimer)
@@ -365,9 +572,12 @@
                     }
                 },
                 needsRefresh: function (value) {
-                    if(solara.forceRefresh) {
+                    // a pinned kernel id (e.g. ipypopout) survives a reload, so a reload would
+                    // hit the same dead kernel again: show the dialog instead
+                    const kernelPinned = !!new URLSearchParams(window.location.search).get('kernelid');
+                    if(solara.forceRefresh && !kernelPinned) {
                         this.reload();
-                    } else if (this.needsRefresh && !this.cancelAutoRefresh && !solara.production) {
+                    } else if (this.needsRefresh && !this.cancelAutoRefresh && !solara.production && !kernelPinned) {
                         console.log('value for needRefresh', value);
                         setTimeout(() => {
                             console.log('this.autoRefreshCount', this.autoRefreshCount)
@@ -409,9 +619,15 @@
                     solaraDebugMessages: [],
                     outputMessages: [],
                     theme: theme,
+                    vue3: Vue.version.startsWith('3'),
                     debug: debug,
                     connectionStatus: null,
                     wasConnected: false,
+                    disconnectStage: 'none',
+                    // soft-remount state (§6.2): remountKey is bound as :key on the mount point so
+                    // bumping it destroys/recreates it; remounting drives the "Restoring session…" indicator
+                    remountKey: 0,
+                    remounting: false,
                     needsRefresh: false,
                     cancelAutoRefresh: false,
                     autoRefreshCount: 3,
@@ -426,6 +642,9 @@
             }
         };
         const vue3 = Vue.version.startsWith('3');
+        const vuetifyThemesV2 = Object.fromEntries(
+            Object.entries(vuetifyThemes || {}).map(([name, theme]) => [name, theme.colors || theme])
+        );
         if(vue3) {
             var app = Vue.createApp(appComponent).use(vuetifyPlugin)
                 .component("jupyter-widget-mount-point", jupyterWidgetMountPoint)
@@ -438,7 +657,7 @@
                 vuetify: new Vuetify({
                     theme: {
                         dark: inDarkMode(),
-                        themes: vuetifyThemes,
+                        themes: vuetifyThemesV2,
                     },
                 }),
                 ...appComponent,
@@ -450,7 +669,7 @@
         {% endif -%}
         nbextensionHashes = {{ resources.nbextensions_hashes | tojson | safe }};
         requirejs.config({
-            baseUrl: '{{jupyter_root_path}}',
+            baseUrl: {{ jupyter_root_path | tojson | safe }},
             waitSeconds: 3000,
             map: {
                 '*': {
@@ -462,10 +681,20 @@
             {% endif -%}
                     },
                 },
-                // Add cache busting to the urlArgs to ensure latest versions of nbextensions are loaded
+                // Add cache busting to the urlArgs to ensure latest versions of nbextensions are loaded.
+                // Keep URL shape and hash selection in sync with the <link rel="preload" as="script"> tags in <head>.
                 urlArgs: function (id, url) {
-                    const extensionName = id.replace("/static/nbextensions/", "").replace(".js", "");
-                    if (nbextensionHashes[extensionName] !== undefined) {
+                    // An extension's hash covers the folder it owns (see nbextension_hash), so every
+                    // file in that folder (extension.js, nodeps.js, index.js, ...) is versioned by it,
+                    // and the server can mark these urls immutable. Match on the resolved url: ids
+                    // may carry a root path prefix (/jupyter/nbextensions/...).
+                    if (url.indexOf("nbextensions/") === -1) {
+                        return '';
+                    }
+                    const path = url.split("?")[0].replace(/^.*?nbextensions\//, "").replace(/\.js$/, "");
+                    const folder = path.split("/")[0];
+                    const extensionName = Object.prototype.hasOwnProperty.call(nbextensionHashes, path) ? path : Object.keys(nbextensionHashes).find((name) => name.split("/")[0] === folder);
+                    if (extensionName !== undefined) {
                         // Check if the url already has a query string, if so, append the hash as an additional parameter
                         return (url.indexOf('?') === -1 ? '?' : '&') + nbextensionHashes[extensionName];
                     } else {
@@ -475,7 +704,7 @@
             });
         requirejs([
             {% for ext in resources.nbextensions if ext != 'jupyter-vuetify/extension' and ext != 'jupyter-vue/extension' -%}
-        "{{jupyter_root_path}}/nbextensions/{{ ext }}.js",
+        {{ (jupyter_root_path ~ "/nbextensions/" ~ ext ~ ".js") | tojson | safe }},
             {% endfor %}
         ]);
         (async function () {

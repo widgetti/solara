@@ -1,5 +1,6 @@
 import threading
 from pathlib import Path
+from typing import Dict
 
 import playwright
 import playwright.sync_api
@@ -17,11 +18,15 @@ HERE = Path(__file__).parent
 def test_large_cookie(browser: playwright.sync_api.Browser, page_session: playwright.sync_api.Page, solara_server, solara_app):
     with solara_app("solara.website.pages"):
         port = solara_server.port
-        # more than 8kb of cookies
-        for i in range(9):
-            browser.contexts[0].add_cookies([{"name": f"a_{i}", "value": "a" * 1024, "url": f"http://localhost:{port}"}])
-        page_session.goto(solara_server.base_url)
-        page_session.locator("text=Documentation").first.click()
+        try:
+            # more than 8kb of cookies
+            for i in range(9):
+                browser.contexts[0].add_cookies([{"name": f"a_{i}", "value": "a" * 1024, "url": f"http://localhost:{port}"}])
+            page_session.goto(solara_server.base_url)
+            page_session.locator("text=Documentation").first.click()
+        finally:
+            # the browser context is shared by all tests: if this test fails, the cookies would fail the next ones too
+            browser.contexts[0].clear_cookies()
 
 
 def test_docs_basics(page_session: playwright.sync_api.Page, solara_server, solara_app):
@@ -216,6 +221,29 @@ def test_kernel_asyncio(browser: playwright.sync_api.Browser, solara_server, sol
         solara.server.settings.kernel.threaded = threaded
 
 
+def _session_cookies(response: requests.Response) -> Dict[str, str]:
+    headers = [header.lower() for header in response.raw.headers.getlist("set-cookie")]
+    return {header.split("=", 1)[0]: header for header in headers}
+
+
+def test_session_cookies(solara_server, solara_app, extra_include_path):
+    with extra_include_path(HERE), solara_app("server_test:ClickButton"):
+        # on http://localhost: Secure + SameSite=None for cross-site iframes, plus a Lax copy for Safari
+        cookies = _session_cookies(requests.get(solara_server.base_url))
+        secure = cookies[solara.server.server.COOKIE_KEY_SESSION_ID]
+        lax = cookies[solara.server.server.COOKIE_KEY_SESSION_ID_LAX]
+        assert "secure" in secure and "samesite=none" in secure
+        assert "secure" not in lax and "samesite=lax" in lax
+        assert secure.split(";")[0].split("=")[1] == lax.split(";")[0].split("=")[1]
+        # Safari only sends the Lax copy back: the server must keep using that session id
+        cookies = _session_cookies(requests.get(solara_server.base_url, cookies={solara.server.server.COOKIE_KEY_SESSION_ID_LAX: "safari-id"}))
+        assert cookies[solara.server.server.COOKIE_KEY_SESSION_ID].startswith(solara.server.server.COOKIE_KEY_SESSION_ID + "=safari-id;")
+        # over https Safari accepts the Secure cookie, so no Lax copy
+        cookies = _session_cookies(requests.get(solara_server.base_url, headers={"x-forwarded-proto": "https"}))
+        assert solara.server.server.COOKIE_KEY_SESSION_ID in cookies
+        assert solara.server.server.COOKIE_KEY_SESSION_ID_LAX not in cookies
+
+
 def test_cdn_secure(solara_server, solara_app, extra_include_path):
     cdn_url = solara_server.base_url + "/_solara/cdn"
     assert solara.settings.assets.proxy
@@ -319,3 +347,94 @@ def test_static_secure(solara_server, solara_app, extra_include_path):
         url = static_url + "/foo/..%2f..%2f__init__.py"
         response = requests.get(url)
         assert response.status_code == 404
+
+
+def test_app_that_fails_to_load_does_not_break_the_next_test(solara_app, tmp_path: Path):
+    # the failed app must not leave the reloader attached, or every later test fails with
+    # "Previous reloader still had a on_change attached"
+    failing_app = tmp_path / "failing_app.py"
+    failing_app.write_text("raise ZeroDivisionError('this app fails to load')\n")
+    with pytest.raises(ZeroDivisionError):
+        with solara_app(str(failing_app)):
+            pass
+    with solara_app("tests.integration.testapp"):
+        pass
+
+
+def test_nodeps_preloads_match_requirejs_without_double_fetch(page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path):
+    with extra_include_path(HERE), solara_app("server_test:ClickButton"):
+        context = page_session.context.browser.new_context()
+        try:
+            page = context.new_page()
+            requests_seen = []
+            page.on("request", lambda req: requests_seen.append(req.url))
+            page.goto(solara_server.base_url)
+            page.locator("text=Clicked: 0").wait_for()
+
+            preloads = page.evaluate(
+                """() => Array.from(document.head.querySelectorAll('link[rel="preload"][as="script"]'))
+                    .map(el => ({ href: el.href, crossorigin: el.getAttribute('crossorigin') }))"""
+            )
+            preload_href_by_name: Dict[str, str] = {}
+            for name in ("jupyter-vue", "jupyter-vuetify"):
+                preload = next((p for p in preloads if f"/nbextensions/{name}/nodeps.js" in p["href"]), None)
+                assert preload is not None, f"missing preload hint for {name}/nodeps.js in {preloads}"
+                assert preload["crossorigin"] is None, f"preload for {name} must omit crossorigin"
+                preload_href_by_name[name] = preload["href"]
+
+            requirejs_scripts = page.evaluate(
+                """() => Array.from(document.querySelectorAll('script[data-requiremodule]'))
+                    .map(el => ({ mod: el.getAttribute('data-requiremodule'), src: el.src }))"""
+            )
+            for name, preload_href in preload_href_by_name.items():
+                matching_scripts = [s for s in requirejs_scripts if f"/nbextensions/{name}/nodeps.js" in s["src"]]
+                assert len(matching_scripts) == 1, f"expected RequireJS script for {name}, got {requirejs_scripts}"
+                assert matching_scripts[0]["src"] == preload_href
+
+            vue_reqs = [u for u in requests_seen if "/nbextensions/jupyter-vue/nodeps.js" in u]
+            vuetify_reqs = [u for u in requests_seen if "/nbextensions/jupyter-vuetify/nodeps.js" in u]
+            assert vue_reqs == [preload_href_by_name["jupyter-vue"]], f"expected single preloaded fetch for jupyter-vue/nodeps.js, got {vue_reqs}"
+            assert vuetify_reqs == [preload_href_by_name["jupyter-vuetify"]], (
+                f"expected single preloaded fetch for jupyter-vuetify/nodeps.js, got {vuetify_reqs}"
+            )
+        finally:
+            context.close()
+
+
+def test_mounts_before_window_load(page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path):
+    with extra_include_path(HERE), solara_app("server_test:ClickButton"):
+        context = page_session.context.browser.new_context()
+        pending_routes = []
+        try:
+            page = context.new_page()
+
+            def hold_image(route: playwright.sync_api.Route):
+                pending_routes.append(route)
+
+            page.route("**/slow-subresource-test.png", hold_image)
+            page.add_init_script(
+                """
+                document.addEventListener('DOMContentLoaded', () => {
+                    const img = document.createElement('img');
+                    img.src = '/static/assets/slow-subresource-test.png';
+                    document.body.appendChild(img);
+                }, { once: true });
+                """
+            )
+
+            page.goto(solara_server.base_url + "/", wait_until="domcontentloaded")
+            page.locator("text=Clicked: 0").wait_for()
+            assert len(pending_routes) >= 1
+            assert page.evaluate("document.readyState") == "interactive"
+
+            for route in list(pending_routes):
+                route.abort()
+            pending_routes.clear()
+            page.wait_for_function("() => document.readyState === 'complete'")
+        finally:
+            for route in pending_routes:
+                try:
+                    route.abort()
+                except Exception:
+                    pass
+            context.close()

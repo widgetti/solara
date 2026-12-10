@@ -34,6 +34,8 @@ The release script will fail if there are unreleased JavaScript package changes.
 (cd packages/solara-vuetify3-app && ./release.sh <patch|minor|major>)
 ```
 
+A JS package release changes the assets, so also bump `solara-assets2`, see [packages/solara-assets/RELEASE.md](packages/solara-assets/RELEASE.md).
+
 ## Step 3: Run the Release Script
 
 ```bash
@@ -55,8 +57,8 @@ Wait for the CI to publish packages to PyPI. The PyPI publish is part of the "Te
 gh run list --limit=5
 
 # Example output:
-# queued  Bump version: 1.57.0 → 1.57.3  Test  v1.57.3  push  21209892447  ...
-# queued  Bump version: 1.57.0 → 1.57.3  Test  master   push  21209892400  ...
+# queued  Bump version: 1.57.0 → 1.68.0  Test  v1.68.0  push  21209892447  ...
+# queued  Bump version: 1.57.0 → 1.68.0  Test  master   push  21209892400  ...
 
 # Watch the tag workflow (use the run ID from the v1.x.x row)
 gh run watch 21209892447 --exit-status
@@ -66,7 +68,8 @@ The `release` job in the workflow only runs when:
 1. All test jobs pass (build, code-quality, test-install, integration-test, unit-test)
 2. The ref is a version tag (starts with `refs/tags/v`)
 
-Packages published: `solara`, `solara-ui`, `solara-server`, `solara-assets`, `solara-enterprise`, `solara-meta`, `pytest-ipywidgets`
+Packages published: `solara`, `solara-ui`, `solara-server`, `solara-enterprise`, `solara-meta`, `pytest-ipywidgets`.
+`solara-assets2` is only published when its own version changes, see [packages/solara-assets/RELEASE.md](packages/solara-assets/RELEASE.md).
 
 ## Step 5: Update Changelog
 

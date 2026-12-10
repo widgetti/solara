@@ -1,11 +1,12 @@
 import warnings
-from typing import Any, Callable, Dict, List, Union
+from typing import Any, Callable, Dict, List, Mapping, Union
 
 import reacton
+import reacton.core
 import reacton.ipyvuetify as v
 import solara
 import solara.widgets
-from solara.util import _combine_classes
+from solara.util import IPYVUETIFY_V3, _combine_classes
 
 Navigator = reacton.core.ComponentWidget(solara.widgets.Navigator)
 GridDraggable = reacton.core.ComponentWidget(solara.widgets.GridLayout)
@@ -17,6 +18,10 @@ GridLayout = GridDraggable
 def ListItem(title, icon_name: str = None, children=[], value=None):
     if value is None:
         value = title
+    if IPYVUETIFY_V3:
+        if children:
+            return v.ListGroup(children=children, title=title, prepend_icon=icon_name, value=True)
+        return v.ListItem(value=value, title=title, prepend_icon=icon_name)
     if children:
         with v.ListItemContent() as main:
             v.ListItemTitle(children=[title])
@@ -62,29 +67,87 @@ def ui_checkbox(label, value=True, key=None, disabled=False, **kwargs):
 def ui_slider(value=1, label="", min=0, max=100, key=None, tick_labels=None, thumb_label=None, disabled=False, **kwargs):
     key = key or str(value) + str(label)
     value, set_value = solara.use_state(value, key)
-    v.Slider(
-        v_model=value,
-        label=label,
-        min=min,
-        max=max,
-        on_v_model=set_value,
-        ticks=tick_labels is not None,
-        tick_labels=tick_labels,
-        thumb_label=thumb_label,
-        disabled=disabled,
-        **kwargs,
-    )
+    if IPYVUETIFY_V3:
+        v.Slider(
+            v_model=value,
+            label=label,
+            min=min,
+            max=max,
+            on_v_model=set_value,
+            show_ticks=tick_labels is not None,
+            ticks=tick_labels or [],
+            thumb_label=thumb_label,
+            disabled=disabled,
+            **kwargs,
+        )
+    else:
+        v.Slider(
+            v_model=value,
+            label=label,
+            min=min,
+            max=max,
+            on_v_model=set_value,
+            ticks=tick_labels is not None,
+            tick_labels=tick_labels,
+            thumb_label=thumb_label,
+            disabled=disabled,
+            **kwargs,
+        )
     return value
 
 
 @solara.component
 def Text(text, style: Union[str, Dict[str, str], None] = None, classes: List[str] = []):
+    """Show plain text in a `<span>` element.
+
+    For formatted text, use [Markdown](/documentation/components/output/markdown).
+
+    ## Example
+
+    ```solara
+    import solara
+
+
+    @solara.component
+    def Page():
+        solara.Text("Hello world", style={"color": "green"})
+    ```
+
+    ## Arguments
+
+     * `text`: The text to show.
+     * `style`: CSS style to apply, as a string or a dictionary.
+     * `classes`: List of CSS classes to apply.
+    """
     style_flat = solara.util._flatten_style(style)
     return v.Html(tag="span", class_=_combine_classes(classes), style_=style_flat, children=[text])
 
 
 @solara.component
 def Div(children=[], classes: List[str] = [], style: Union[str, Dict[str, str], None] = None, **kwargs):
+    """Put children in a `<div>` element.
+
+    For a layout, prefer [Row](/documentation/components/layout/row) or [Column](/documentation/components/layout/column).
+
+    ## Example
+
+    ```solara
+    import solara
+
+
+    @solara.component
+    def Page():
+        with solara.Div(style={"border": "1px solid gray", "padding": "8px"}):
+            solara.Text("Inside a div")
+    ```
+
+    ## Arguments
+
+     * `children`: The elements to put in the div.
+     * `classes`: List of CSS classes to apply.
+     * `style`: CSS style to apply, as a string or a dictionary.
+     * `**kwargs`: Other arguments for the underlying `ipyvuetify.Html` widget.
+    """
     style_flat = solara.util._flatten_style(style)
     classes = classes.copy()
     kwargs = kwargs.copy()
@@ -103,12 +166,12 @@ def Preformatted(text, **kwargs):
 
 
 @solara.component
-def IconButton(icon_name: str = None, on_click=Callable[[], None], children: list = [], click_event="click", **kwargs):
+def IconButton(icon_name: str = None, on_click: Callable[[], None] = None, children: list = [], click_event="click", **kwargs):
     return solara.Button(icon_name=icon_name, on_click=on_click, children=children, icon=True, click_event=click_event, **kwargs)
 
 
 @solara.component
-def HTML(tag="div", unsafe_innerHTML=None, style: str = None, classes: List[str] = [], attributes=None, class_: str = None):
+def HTML(tag="div", unsafe_innerHTML=None, style: Union[str, Dict[str, str], None] = None, classes: List[str] = [], attributes=None, class_: str = None):
     """Render an HTML tag with optional raw HTML text inside.
 
     # Arguments
@@ -196,7 +259,9 @@ def Row(children=[], gap="12px", justify="start", margin: int = 0, classes: List
 
 
 @solara.component
-def Column(children=[], gap="12px", align="stretch", margin: int = 0, classes: List[str] = [], style: Union[str, Dict[str, str], None] = None):
+def Column(
+    children=[], gap="12px", align="stretch", margin: int = 0, classes: List[str] = [], style: Union[str, Mapping[str, Union[str, int, float]], None] = None
+):
     """Lays out children in a column on top of each other, with the given gap between them.
 
     See also [Row](/documentation/components/layout/row).
@@ -326,8 +391,10 @@ def Code(path, path_header=None):
 
     with v.ExpansionPanels() as main:
         with v.ExpansionPanel():
-            with v.ExpansionPanelHeader(children=["View source"]):
-                pass
-            with v.ExpansionPanelContent(children=[md]):
-                pass
+            if IPYVUETIFY_V3:
+                v.ExpansionPanelTitle(children=["View source"])
+                v.ExpansionPanelText(children=[md])
+            else:
+                v.ExpansionPanelHeader(children=["View source"])
+                v.ExpansionPanelContent(children=[md])
     return main

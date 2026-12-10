@@ -41,6 +41,8 @@ Each virtual kernel runs in its own thread, this ensures that one particular use
 
 In setups with multiple workers, it's possible for a page to (re)connect to a different worker than its original. This can happen after a lost network connection is restored, or when [ipypopout](https://github.com/widgetti/ipypopout) is used, since ipypopout creates a new connection, which can end up at a different worker. This can result in a loss of the virtual kernel, since it lives on the worker that was first connected to. The Solara app will then initiate a fresh start, or simply fail when ipypopout is used. To prevent this scenario, a sticky session configuration is recommended, ensuring consistent client-worker connections. A load balancer, such as [nginx](https://www.nginx.com/), can be used to achieve this. Note that using multiple workers (e.g. by using gunicorn) cannot work since a connection will be made to a different worker each time.
 
+Sticky sessions remain the routing fast path, but they cannot help when the original worker is *gone* — a crash, an autoscaler scale-in, spot reclamation, or a rolling deploy whose sessions outlive the drain window. For those cases you can opt selected reactive variables into a shared backend (Redis), so a fresh worker restores them and the client re-mounts without the refresh dialog. See [State persistence and failover recovery](/documentation/advanced/understanding/state-persistence) for the application-side API and recovery model, and [Scaling out with state persistence](/documentation/getting_started/deploying/state-persistence) for the Redis and operations setup.
+
 If you have questions about setting this up, or require assistance, please [contact us](https://solara.dev/docs/contact).
 
 ## Sessions
@@ -90,6 +92,25 @@ $ SOLARA_SERVER_IGNORE_NBEXTENSIONS="dash/main,foo/bar" solara run nogit/sol.py 
 
 Note that these error are not fatal, and the Solara app will still run.
 
+## Allowed comm targets
+
+By default, Solara server (Starlette and Flask) only accepts browser `comm_open` messages for `jupyter.widget.control` and `solara.control`.
+The server drops `comm_open` messages for any other target, including `jupyter.widget`, sends a `comm_close` reply when `comm_id` is a string, and logs a warning.
+This stops a browser client from creating arbitrary server-side widget models over the kernel WebSocket.
+This check applies only to Solara server (Starlette and Flask); an app running in Jupyter or Voila uses that system's kernel and is not covered.
+
+Widgets created in Python work as normal.
+If your app relies on a library that opens a comm or creates a widget model from JavaScript (such as `bqplot.Toolbar` or `ipywidgets.Controller`), you can allow extra targets with `SOLARA_ALLOWED_COMM_TARGETS`.
+Set it to a comma-separated list of target names:
+
+```bash
+$ SOLARA_ALLOWED_COMM_TARGETS="jupyter.widget" solara run app.py
+```
+
+Warning: adding `jupyter.widget` turns browser-side widget creation fully back on.
+You can also set `solara.server.settings.main.allowed_comm_targets` in Python.
+Only add targets that your application requires.
+
 ## Production mode
 
 By default, solara runs in development mode. This means, it will:
@@ -98,6 +119,21 @@ By default, solara runs in development mode. This means, it will:
    * Load debug version of the CSS files and JavaScript files for improved error messages (which leads to larger asset files).
 
 To disabled all of these option, pass the `--production` flag, or set the environment variable `SOLARA_MODE=production`.
+
+## Asset proxy
+
+By default, Solara serves frontend assets under `/_solara/cdn/` by checking `proxy_cache_dir`, then preinstalled files (`solara[assets]`), and otherwise fetching from `SOLARA_ASSETS_CDN` (jsDelivr by default).
+You can control the proxy with these environment variables:
+
+* `SOLARA_ASSETS_PROXY`: Set to `false` to turn the proxy off completely.
+  With the proxy off, Solara does not mount `/_solara/cdn/` and does not serve preinstalled files from `solara[assets]`; browsers load assets directly from `SOLARA_ASSETS_CDN`.
+* `SOLARA_ASSETS_PROXY_LOCAL_ONLY`: Set to `true` (default `false`) to serve only preinstalled `solara[assets]` files and files already in `proxy_cache_dir`.
+  The server never fetches from the upstream CDN, and missing files return HTTP 404.
+* `SOLARA_ASSETS_PROXY_CACHE_DIR`: Directory for cached CDN files (defaults to `<prefix>/share/solara/cdn/`).
+* `SOLARA_ASSETS_PROXY_CACHE_MAX_FILE_SIZE`: Maximum size of a single fetched file (default `50MB`).
+  The server enforces this limit while streaming the download.
+* `SOLARA_ASSETS_PROXY_CACHE_MAX_SIZE`: Maximum total size of `proxy_cache_dir` (default `256MB`).
+  When the cache exceeds this limit, the server removes the least recently used cached files; preinstalled files in `solara-assets2` are never removed.
 
 ## Telemetry
 

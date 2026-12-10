@@ -10,14 +10,17 @@ import concurrent.futures
 import contextlib
 import dataclasses
 import enum
+import itertools
+from collections import defaultdict
 import logging
 import os
 import pickle
+import re
 import threading
 import time
 import typing
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Callable, DefaultDict, Dict, List, Optional, Set, Tuple, Union, cast
 
 import ipywidgets as widgets
 import reacton
@@ -28,7 +31,8 @@ import solara.util
 
 from . import kernel, websocket
 from .. import lifecycle
-from .kernel import Kernel, WebsocketStreamWrapper
+from .kernel import Kernel, WebsocketStreamWrapper, register_widget_control_comm_target
+from .utils import redact_id
 
 WebSocket = Any
 logger = logging.getLogger("solara.server.app")
@@ -39,6 +43,16 @@ class Local(threading.local):
 
 
 local = Local()
+
+# websocket close code sent when a reconnect brings a different session id (cookie lost or changed).
+# The client (main-vuetify.js, SESSION_LOST_CLOSE_CODE) stops reconnecting when it sees it.
+SESSION_LOST_CLOSE_CODE = 4001
+
+
+class SessionIdMismatchError(ValueError):
+    pass
+
+
 # same idea, but for `async with ...`
 if typing.TYPE_CHECKING:
     async_stack = contextvars.ContextVar[Union[Tuple[Union[None, "VirtualKernelContext"], ...], None]](name="async_stack", default=None)
@@ -50,6 +64,17 @@ class PageStatus(enum.Enum):
     CONNECTED = "connected"
     DISCONNECTED = "disconnected"
     CLOSED = "closed"
+
+
+def _get_or_create_event_loop() -> asyncio.AbstractEventLoop:
+    # On Python 3.12+, asyncio.get_event_loop() raises RuntimeError when called
+    # from the main thread after asyncio.run() has cleaned up the loop.
+    try:
+        return asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        return loop
 
 
 @dataclasses.dataclass
@@ -68,21 +93,60 @@ class VirtualKernelContext:
     # see patch.py
     templates: Dict[str, Widget] = dataclasses.field(default_factory=dict)
     user_dicts: Dict[str, Dict] = dataclasses.field(default_factory=dict)
+    # Per-reactive RLocks guarding lazy initialization of a reactive variable's value in this
+    # kernel's user_dicts (see solara.toestand.KernelStore), keyed by storage_key and created on
+    # first access. Relies on defaultdict's GIL-atomic create, so concurrent first-access returns
+    # the same lock (a no-GIL build could create two, which only risks a benign double-init).
+    # Living on the context (rather than on the process-global KernelStore instance) means the
+    # same reactive initializing in different kernels uses different locks (no cross-kernel
+    # serialization), and they die with the context (no leak).
+    init_locks: DefaultDict[str, threading.RLock] = dataclasses.field(default_factory=lambda: defaultdict(threading.RLock))
     # anything we need to attach to the context
     # e.g. for a react app the render context, so that we can store/restore the state
     app_object: Optional[Any] = None
     reload: Callable = lambda: None  # noqa: E731
     state: Any = None
+    # per-kernel opt-in state-persistence manager (solara.state.persist.KernelStatePersistence),
+    # attached after a successful backend takeover; None when persistence is off. The restore
+    # seam in solara.toestand.KernelStore.get() reads it; the server wiring that populates it
+    # lands in commit 2 of the state-persistence feature.
+    state_persistence: Optional[Any] = None
+    # the per-kernel debounced write-behind flush worker (solara.state.KernelFlushWorker),
+    # reachable so close()/on_shutdown can drain it OUTSIDE context.lock (the deadlock contract,
+    # §5.3) and so a ws reconnect can call new_epoch() on it (§5.5). None when persistence is off.
+    state_flush_worker: Optional[Any] = None
+    # why this context was closed: "page-close" | "cull" | "superseded" | "server-shutdown" |
+    # "evicted" | "unknown". Drives the reason-gated fenced delete (§5.4) and is logged/asserted.
+    close_reason: str = "unknown"
     container: Optional[DOMWidget] = None
     # we track which pages are connected to implement kernel culling
     page_status: Dict[str, PageStatus] = dataclasses.field(default_factory=dict)
+    # the open connections of each page, by the number `page_connect` hands out; a page reconnects
+    # with the same page id, and the connect of its new websocket can be handled before the
+    # disconnect of its old one, so a page is only disconnected when its last connection is gone.
+    _page_connections: Dict[str, Set[int]] = dataclasses.field(default_factory=dict)
+    _connection_numbers: "itertools.count[int]" = dataclasses.field(
+        default_factory=lambda: itertools.count(1),
+    )
     # only used for testing
     _last_kernel_cull_task: "Optional[asyncio.Future[None]]" = None
     _last_kernel_cull_future: "Optional[concurrent.futures.Future[None]]" = None
     closed_event: threading.Event = dataclasses.field(default_factory=threading.Event)
+    # the FakeIPython that get_ipython() returns for this context, made on first use (see patch.py).
+    # It references this context, so close() drops it to break that cycle.
+    _fake_ipython: Optional[Any] = None
+    # guards persistence teardown so concurrent closes (cull vs page-close vs superseded) run it
+    # exactly once, WITHOUT waiting on self.lock (teardown does backend I/O that must stay
+    # off-lock, §5.3). A plain lock + flag rather than the racy outside-lock closed_event check.
+    _teardown_lock: threading.Lock = dataclasses.field(default_factory=threading.Lock)
+    _teardown_done: bool = False
     _on_close_callbacks: List[Callable[[], None]] = dataclasses.field(default_factory=list)
     lock: threading.RLock = dataclasses.field(default_factory=threading.RLock)
-    event_loop: asyncio.AbstractEventLoop = dataclasses.field(default_factory=asyncio.get_event_loop)
+    event_loop: asyncio.AbstractEventLoop = dataclasses.field(default_factory=_get_or_create_event_loop)
+    # Validated per-session root_path and base_url from the session's request/websocket,
+    # kept off process-global settings so one client cannot affect another.
+    root_path: Optional[str] = None
+    base_url: str = ""
 
     def __post_init__(self):
         with self:
@@ -134,57 +198,142 @@ class VirtualKernelContext:
         assert local.kernel_context_stack is not None
         current_context[key] = local.kernel_context_stack.pop()
 
-    def close(self):
+    def _teardown_persistence(self, reason: str) -> None:
+        """Drain the flush worker and reason-gate the fenced delete (§5.3/§5.4/§12).
+
+        MUST run BEFORE ``close()`` acquires ``self.lock``: the worker's final flush does backend
+        I/O and the delete is a backend call - doing either under ``context.lock`` is the documented
+        deadlock (docs/reactive-initialization-lock-deadlock.md). Wrapped so a persistence failure
+        never breaks close(). Idempotent (the worker's own close() and manager detach guard reruns).
+        """
+        worker = self.state_flush_worker
+        manager = self.state_persistence
+        if worker is None and manager is None:
+            return
+        import solara.state as solara_state
+        from solara.state.stats import log_close
+
+        deleted = False
+        try:
+            # bounded final flush (flush-and-leave for every reason); manager.close() detaches
+            if worker is not None:
+                worker.close(timeout=2.0)
+            elif manager is not None:
+                manager.close()
+            # read the owned generation AFTER the final flush (the rejection protocol may have
+            # re-taken during it), and only if persistence is still enabled for this kernel
+            generation = manager.generation if manager is not None else None
+            disabled = manager.disabled if manager is not None else True
+            # Reason-gated fenced delete (§5.4): only a genuine tab close removes the hash; every
+            # other reason flushes-and-leaves so the TTL (or a later failover) reclaims it - an
+            # unconditional delete here would wipe every session on a rolling deploy / superseded
+            # takeover / cull (the §12 blocker).
+            if reason == "page-close" and generation and not disabled:
+                backend = solara_state.get_backend()
+                breaker = solara_state.get_breaker()
+                if backend is not None and breaker.allow():
+                    try:
+                        deleted = backend.delete(self.id, generation=generation)
+                        breaker.record_success()
+                    except Exception:  # noqa
+                        breaker.record_failure()
+                        logger.exception("failed to delete state for kernel %s on close", self.id)
+            log_close(reason, deleted=deleted)
+        except Exception:  # noqa
+            logger.exception("state persistence teardown failed for kernel %s", self.id)
+
+    def close(self, reason: str = "unknown"):
+        # persistence teardown MUST happen before we acquire self.lock (backend I/O; §5.3 deadlock
+        # contract). Run it exactly once across concurrent closers, under a dedicated lock so a
+        # loser does not fall through and re-flush; the first closer wins the reason.
+        run_teardown = False
+        with self._teardown_lock:
+            if not self._teardown_done:
+                self._teardown_done = True
+                self.close_reason = reason
+                run_teardown = True
+        if run_teardown:
+            self._teardown_persistence(reason)
         with self, self.lock:
             for key in self.page_status:
                 self.page_status[key] = PageStatus.CLOSED
             if self._last_kernel_cull_task:
                 self._last_kernel_cull_task.cancel()
+                # drop our reference: a cancelled task keeps its CancelledError whose
+                # traceback holds the kernel_cull frame, whose closure holds `self` -
+                # keeping the reference would turn that into a reference cycle through
+                # the whole context, which refcounting cannot free
+                self._last_kernel_cull_task = None
             if self._last_kernel_cull_future:
                 self._last_kernel_cull_future.cancel()
+                self._last_kernel_cull_future = None
             if self.closed_event.is_set():
                 logger.error("Tried to close a kernel context that is already closed: %s", self.id)
                 return
             logger.info("Shut down virtual kernel: %s", self.id)
-            for f in reversed(self._on_close_callbacks):
-                f()
-            if self.app_object is not None:
-                if isinstance(self.app_object, reacton.core._RenderContext):
+            had_app = False
+            try:
+                for f in reversed(self._on_close_callbacks):
                     try:
-                        self.app_object.close()
+                        f()
                     except Exception as e:
-                        logger.exception("Could not close render context: %s", e)
-                        # we want to continue, so we at least close all widgets
-            widgets.Widget.close_all()
-            # what if we reference each other
-            # import gc
-            # gc.collect()
-            self.kernel.close()
-            self.kernel = None  # type: ignore
-            if self.id in contexts:
-                del contexts[self.id]
-            del current_context[get_current_thread_key()]
-            # We saw in memleak_test that there are sometimes other entries in current_context
-            # In which _DummyThread's reference this context, so we remove those references too
-            # TODO: Think about what to do with those Threads
-            _contexts = current_context.copy()
-            for key, _ctx in _contexts.items():
-                if _ctx is self:
-                    del current_context[key]
-            self.closed_event.set()
-
-    def _state_reset(self):
-        state_directory = Path(".") / "states"
-        state_directory.mkdir(exist_ok=True)
-        path = state_directory / f"{self.id}.pickle"
-        path = path.absolute()
-        try:
-            path.unlink()
-        except:  # noqa
-            pass
-        del contexts[self.id]
-        key = get_current_thread_key()
-        del current_context[key]
+                        logger.exception("Could not run on_close callback: %s", e)
+                had_app = self.app_object is not None
+                if self.app_object is not None:
+                    if isinstance(self.app_object, reacton.core._RenderContext):
+                        try:
+                            self.app_object.close()
+                        except Exception as e:
+                            logger.exception("Could not close render context: %s", e)
+                            # we want to continue, so we at least close all widgets
+                    # drop the reference: anything that still (indirectly) references this
+                    # closed context should not keep the whole render tree alive with it
+                    self.app_object = None
+                try:
+                    widgets.Widget.close_all()
+                except Exception as e:
+                    logger.exception("Could not close widgets: %s", e)
+                # what if we reference each other
+                # import gc
+                # gc.collect()
+            finally:
+                # also when a callback raises a BaseException (e.g. asyncio.CancelledError): once
+                # closed_event is set, a later close() returns early, so the kernel would leak
+                if self.kernel is not None:
+                    try:
+                        self.kernel.close()
+                    except Exception as e:
+                        logger.exception("Could not close kernel: %s", e)
+                    self.kernel = None  # type: ignore
+                self._fake_ipython = None
+                # Only remove our OWN slot: a reconnect that raced this close (it treats a closing
+                # context as absent, see initialize_virtual_kernel) may have already installed a fresh
+                # context under this id. Deleting unconditionally would drop the replacement.
+                # Do not take _init_lock here: initialize_virtual_kernel holds _init_lock while
+                # running on_kernel_start callbacks, so taking _init_lock in close() deadlocks if a
+                # callback closes a context (and inverts lock order with self.lock). A tiny race
+                # remains if a replacement is installed between contexts.get() and del, which is
+                # accepted to keep close() deadlock-free; tolerating KeyError handles concurrent
+                # contexts.clear() in AppScript.close().
+                if contexts.get(self.id) is self:
+                    try:
+                        del contexts[self.id]
+                    except KeyError:
+                        pass
+                current_context.pop(get_current_thread_key(), None)
+                # We saw in memleak_test that there are sometimes other entries in current_context
+                # In which _DummyThread's reference this context, so we remove those references too
+                # TODO: Think about what to do with those Threads
+                _contexts = current_context.copy()
+                for key, _ctx in _contexts.items():
+                    if _ctx is self:
+                        current_context.pop(key, None)
+                self.closed_event.set()
+        # only when the kernel rendered an app: a bare context holds nothing worth a full
+        # collection, and a gc storm from many short-lived contexts (e.g. the unit test
+        # suite closes one per test) pauses all threads, breaking timing-sensitive code
+        if had_app and solara.server.settings.kernel.gc_after_close:
+            _schedule_gc_after_kernel_close()
 
     def state_save(self, state_directory: os.PathLike):
         path = Path(state_directory) / f"{self.id}.pickle"
@@ -196,7 +345,14 @@ class VirtualKernelContext:
                 logger.debug("State: %r", state)
                 pickle.dump(state, f)
 
-    def page_connect(self, page_id: str):
+    def page_connect(self, page_id: str) -> int:
+        """Signal that a page has connected, and cancel a scheduled kernel cull.
+
+        Returns a number for this connection.
+        Pass it to `page_disconnect`, so a page with several connections, as during a reconnect,
+        stays connected until the last one disconnects.
+        A counter keeps no reference to the transport, and two connects never get the same number.
+        """
         if self.closed_event.is_set():
             raise RuntimeError("Cannot connect a page to a closed kernel")
         logger.info("Connect page %s for kernel %s", page_id, self.id)
@@ -206,36 +362,75 @@ class VirtualKernelContext:
             if page_id in self.page_status and self.page_status.get(page_id) == PageStatus.CLOSED:
                 raise RuntimeError("Cannot connect a page that is already closed")
             self.page_status[page_id] = PageStatus.CONNECTED
-            if self._last_kernel_cull_task:
+            connection = next(self._connection_numbers)
+            self._page_connections.setdefault(page_id, set()).add(connection)
+            if self._last_kernel_cull_future:
                 logger.info("Cancelling previous kernel cull task for virtual kernel %s", self.id)
-                self._last_kernel_cull_task.cancel()
+                # cancel the concurrent future, not the task: that is thread-safe, and it also
+                # cancels a cull that the keep-alive loop has not started yet
+                self._last_kernel_cull_future.cancel()
+            return connection
+
+    def _cull_timeout_seconds(self) -> float:
+        """The cull timeout for this kernel (design §5.4).
+
+        With a genuinely *shared* backend and an attached, enabled persistence manager, an
+        orphaned (disconnected) kernel need not linger 24h: its state outlives it in the shared
+        store, so cull after the shortened ``SOLARA_STATE_ORPHAN_CULL_TIMEOUT``. The memory
+        backend (shared=False) and the persistence-off case keep today's ``kernel.cull_timeout`` -
+        there shortening would only lose state (state and kernel die together).
+        """
+        import solara.state as solara_state
+
+        backend = solara_state.get_backend()
+        manager = self.state_persistence
+        if backend is not None and backend.shared and manager is not None and not manager.disabled:
+            return solara.util.parse_timedelta(solara.server.settings.state.orphan_cull_timeout)
+        return solara.util.parse_timedelta(solara.server.settings.kernel.cull_timeout)
 
     def _bump_kernel_cull(self):
+        started = False
+
+        def settle(cancel: bool) -> None:
+            # Runs on the caller's event loop. The first call wins and a later one does nothing:
+            # a cull cancelled right as it starts can be settled both by kernel_cull and by
+            # cancel_if_never_started below.
+            if future is None or future.done():
+                return
+            if not cancel:
+                future.set_result(None)
+            elif sys.version_info >= (3, 9):
+                future.cancel("cancelled because a new cull task was scheduled")
+            else:
+                future.cancel()
+
         async def kernel_cull():
+            nonlocal started
+            # keep this the first statement, before the try and any await: from here on
+            # kernel_cull settles the future itself, also when it is cancelled
+            started = True
             try:
-                cull_timeout_sleep_seconds = solara.util.parse_timedelta(solara.server.settings.kernel.cull_timeout)
+                cull_timeout_sleep_seconds = self._cull_timeout_seconds()
                 logger.info("Scheduling kernel cull, will wait for max %s before shutting down the virtual kernel %s", cull_timeout_sleep_seconds, self.id)
                 await asyncio.sleep(cull_timeout_sleep_seconds)
                 logger.info("Timeout reached, checking if we should be shutting down virtual kernel %s", self.id)
                 with self.lock:
                     has_connected_pages = PageStatus.CONNECTED in self.page_status.values()
-                    if has_connected_pages:
-                        logger.info("We have (re)connected pages, keeping the virtual kernel %s alive", self.id)
-                    else:
-                        logger.info("No connected pages, and timeout reached, shutting down virtual kernel %s", self.id)
-                        self.close()
+                if has_connected_pages:
+                    logger.info("We have (re)connected pages, keeping the virtual kernel %s alive", self.id)
+                else:
+                    logger.info("No connected pages, and timeout reached, shutting down virtual kernel %s", self.id)
+                    # close() OUTSIDE self.lock: its persistence teardown does backend I/O (§5.3)
+                    self.close(reason="cull")
                 if current_event_loop is not None and future is not None:
                     try:
-                        current_event_loop.call_soon_threadsafe(future.set_result, None)
+                        current_event_loop.call_soon_threadsafe(settle, False)
                     except RuntimeError:
                         pass  # event loop already closed, happens during testing
             except asyncio.CancelledError:
                 if current_event_loop is not None and future is not None:
                     try:
-                        if sys.version_info >= (3, 9):
-                            current_event_loop.call_soon_threadsafe(future.cancel, "cancelled because a new cull task was scheduled")
-                        else:
-                            current_event_loop.call_soon_threadsafe(future.cancel)
+                        current_event_loop.call_soon_threadsafe(settle, True)
                     except RuntimeError:
                         pass  # event loop already closed, happens during testing
                 raise
@@ -254,9 +449,9 @@ class VirtualKernelContext:
                 current_event_loop = asyncio.get_event_loop()
             except RuntimeError:
                 pass
-            if self._last_kernel_cull_task:
+            if self._last_kernel_cull_future:
                 logger.info("Cancelling previous kernel cull tas for virtual kernel %s", self.id)
-                self._last_kernel_cull_task.cancel()
+                self._last_kernel_cull_future.cancel()
 
             logger.info("Scheduling kernel cull for virtual kernel %s", self.id)
 
@@ -269,10 +464,20 @@ class VirtualKernelContext:
                 except RuntimeError:
                     pass  # event loop already closed, happens during testing
 
+            def cancel_if_never_started(cull_future: "concurrent.futures.Future[None]") -> None:
+                # kernel_cull settles the future, but a cull cancelled before the keep-alive loop
+                # started it never runs, so settle the future here
+                if cull_future.cancelled() and not started and current_event_loop is not None and future is not None:
+                    try:
+                        current_event_loop.call_soon_threadsafe(settle, True)
+                    except RuntimeError:
+                        pass  # event loop already closed, happens during testing
+
             self._last_kernel_cull_future = asyncio.run_coroutine_threadsafe(create_task(), keep_alive_event_loop)
+            self._last_kernel_cull_future.add_done_callback(cancel_if_never_started)
             return future
 
-    def page_disconnect(self, page_id: str) -> "Optional[asyncio.Future[None]]":
+    def page_disconnect(self, page_id: str, connection: int) -> "Optional[asyncio.Future[None]]":
         """Signal that a page has disconnected, and schedule a kernel cull if needed.
 
         During the kernel reconnect window, we will keep the kernel alive, even if all pages have disconnected.
@@ -280,11 +485,26 @@ class VirtualKernelContext:
         Will return a future that is set when the kernel cull is done, when an event loop is available.
         The scheduled kernel cull can be cancelled when a new page connects, a new disconnect is scheduled,
         or a page if explicitly closed.
+
+        `connection` is the number that `page_connect` returned.
+        While the page has another connection, the page stays connected and no kernel cull is scheduled.
         """
 
         logger.info("Disconnect page %s for kernel %s", page_id, self.id)
         future: "asyncio.Future[None]" = asyncio.Future()
         with self.lock:
+            connections = self._page_connections.get(page_id)
+            if connections is None or connection not in connections:
+                # never connected, or already disconnected: nothing to undo
+                future.set_result(None)
+                return future
+            connections.discard(connection)
+            if connections:
+                # a reconnect: another connection of this page is still open
+                logger.info("Page %s still has %d connection(s) for kernel %s", page_id, len(connections), self.id)
+                future.set_result(None)
+                return future
+            del self._page_connections[page_id]
             if self.page_status[page_id] == PageStatus.CLOSED:
                 # this happens when the close beackon call happens before the websocket disconnect
                 logger.info("Page %s already closed for kernel %s", page_id, self.id)
@@ -318,13 +538,20 @@ class VirtualKernelContext:
             future.set_result(None)
 
         logger.info("page status: %s", self.page_status)
+        should_close = False
         with self.lock:
             if self.closed_event.is_set():
                 logger.info("Kernel %s was already closed when page %s attempted to close", self.id, page_id)
-                return
-            if self.page_status[page_id] == PageStatus.CLOSED:
+                return future
+            status = self.page_status.get(page_id)
+            if status is None:
+                # e.g. the beacon reached a server process with a stale copy of this kernel, or the
+                # tab closed before its websocket connected
+                logger.info("Page %s is unknown to kernel %s, ignoring close", redact_id(page_id), redact_id(self.id))
+                return future
+            if status == PageStatus.CLOSED:
                 logger.info("Page %s already closed for kernel %s", page_id, self.id)
-                return
+                return future
             self.page_status[page_id] = PageStatus.CLOSED
             logger.info("Close page %s for kernel %s", page_id, self.id)
             has_connected_pages = PageStatus.CONNECTED in self.page_status.values()
@@ -335,10 +562,14 @@ class VirtualKernelContext:
             if has_disconnected_pages:
                 future = self._bump_kernel_cull()
             if not (has_connected_pages or has_disconnected_pages):
-                logger.info("No connected or disconnected pages, shutting down virtual kernel %s", self.id)
-                self.close()
+                should_close = True
             else:
                 logger.info("Still have connected or disconnected pages, keeping virtual kernel %s alive", self.id)
+        if should_close:
+            # a genuine tab close: close() OUTSIDE self.lock (persistence teardown does backend
+            # I/O, §5.3) with reason="page-close" so the fenced delete removes the hash (§5.4)
+            logger.info("No connected or disconnected pages, shutting down virtual kernel %s", self.id)
+            self.close(reason="page-close")
         return future
 
 
@@ -360,6 +591,42 @@ except RuntimeError:
     keep_alive_event_loop = asyncio.get_event_loop()
 
 contexts: Dict[str, VirtualKernelContext] = {}
+
+# Closed kernel contexts are reference cycles (widgets, reacton render contexts and the
+# IPython shell all reference each other), so plain refcounting cannot free them: they wait
+# for a generation-2 garbage collection. Under load that shows up as a memory sawtooth whose
+# peaks scale with per-kernel state (see docs/memory-usage-inspection.md). We therefore run
+# a gc shortly after a kernel closes - deferred to a background thread so the close path
+# (and the user awaiting closed_event) stays fast, and coalesced so a burst of closing
+# kernels (server shutdown, mass disconnect) triggers one collection, not hundreds.
+_gc_after_close_lock = threading.Lock()
+_gc_after_close_pending = False
+GC_AFTER_CLOSE_DELAY = 1.0  # seconds; also gives the closing code time to drop its own references
+
+
+def _schedule_gc_after_kernel_close():
+    global _gc_after_close_pending
+    with _gc_after_close_lock:
+        if _gc_after_close_pending:
+            return
+        _gc_after_close_pending = True
+
+    def collect():
+        global _gc_after_close_pending
+        time.sleep(GC_AFTER_CLOSE_DELAY)
+        with _gc_after_close_lock:
+            _gc_after_close_pending = False
+        import gc
+
+        gc.collect()
+
+    thread = threading.Thread(target=collect, daemon=True, name="solara-gc-after-kernel-close")
+    # the patched Thread captures the current kernel context at creation; this thread must
+    # not run inside the (closing) context, nor keep it alive until the collect is done
+    thread.current_context = None  # type: ignore
+    thread.start()
+
+
 # maps from thread key to VirtualKernelContext, if VirtualKernelContext is None, it exists, but is not set as current
 current_context: Dict[str, Optional[VirtualKernelContext]] = {}
 
@@ -467,31 +734,287 @@ def without_context():
         current_context[thread_key] = context
 
 
-def initialize_virtual_kernel(session_id: str, kernel_id: str, websocket: websocket.WebsocketWrapper):
-    from solara.server import app as appmodule
+# guards the check-and-reserve of a context slot in initialize_virtual_kernel (§5.1). It is
+# deliberately NOT held across the backend takeover I/O: the slot is reserved first, then the
+# takeover runs off-lock (no backend I/O under any lock).
+_init_lock = threading.Lock()
 
-    if kernel_id in contexts:
-        logger.info("reusing virtual kernel: %s", kernel_id)
-        context = contexts[kernel_id]
-        if context.session_id != session_id:
-            logger.critical("Session id mismatch when reusing kernel (hack attempt?): %s != %s", context.session_id, session_id)
-            websocket.send_text("Session id mismatch when reusing kernel (hack attempt?)")
-            # to avoid very fast reconnects (we are in a thread anyway)
-            time.sleep(0.5)
-            raise ValueError("Session id mismatch")
-        kernel = context.kernel
-    else:
-        kernel = Kernel()
-        logger.info("new virtual kernel: %s", kernel_id)
-        context = contexts[kernel_id] = VirtualKernelContext(id=kernel_id, session_id=session_id, kernel=kernel, control_sockets=[], widgets={}, templates={})
+# kernel_id becomes a backend key (and cluster hash-tag), so persistence only accepts a safe
+# charset + bounded length: this covers UUIDs and ordinary custom ids while rejecting Redis glob
+# metacharacters (*?[]), cluster hash-tags ({}), the ':' key separator, and whitespace/control
+# chars that could escape the keyspace, pollute operator SCAN/DEL patterns, or inject into logs.
+_KERNEL_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
 
-        with context:
-            widgets.register_comm_target(kernel)
-            appmodule.register_solara_comm_target(kernel)
+# takeovers run on this pool so a slow/hung backend cannot block the connect path past the hard
+# deadline (§5.1); a hung future keeps running and its late completion fenced-deletes the hash.
+_takeover_executor: "Optional[concurrent.futures.ThreadPoolExecutor]" = None
+_takeover_executor_lock = threading.Lock()
+
+
+def _get_takeover_executor() -> "concurrent.futures.ThreadPoolExecutor":
+    global _takeover_executor
+    if _takeover_executor is None:
+        with _takeover_executor_lock:
+            if _takeover_executor is None:
+                _takeover_executor = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="solara-state-takeover")
+    return _takeover_executor
+
+
+def _has_connected_page(context: VirtualKernelContext) -> bool:
+    # lock-free snapshot read (§5.3): the flush worker calls this off the hot path
+    return PageStatus.CONNECTED in tuple(context.page_status.values())
+
+
+def _restore_on_connect(context: VirtualKernelContext, backend, session_id: str) -> None:
+    """Run the atomic backend takeover for a fresh context and attach persistence (§5.1/§5.3).
+
+    Never blocks past ``state.connect_timeout`` and never raises: any failure degrades to today's
+    behavior (a fresh, unpersisted kernel). Called OUTSIDE ``_init_lock`` (backend I/O).
+    """
+    import solara.state as solara_state
+    from solara.state.stats import log_restore
+
+    kernel_id = context.id
+    # kernel_id is client-supplied (the URL path, overridable via ?kernelid=) and becomes the
+    # backend key. Reject anything outside the safe charset so a crafted id cannot inject into
+    # the keyspace; such a kernel simply runs unpersisted (degrade, never fail the connection).
+    if not _KERNEL_ID_RE.match(kernel_id):
+        logger.warning("state restore skipped for kernel %s: kernel id outside the safe charset", kernel_id)
+        return
+
+    breaker = solara_state.get_breaker()
+    shmac = solara_state.session_hmac(session_id)  # primary: what the manager WRITES on flush (sign-first)
+    shmac_candidates = solara_state.session_hmacs(session_id)  # verify-ANY set for takeover (key rotation)
+    schema_tag = solara_state.effective_schema_tag()
+    stats = solara_state.stats()
+
+    # breaker gates restores too (§5.3): during a brownout, skip the takeover read instantly
+    # instead of paying the deadline on every connect of a deploy herd.
+    if not breaker.allow():
+        stats.incr("restore_attempts")
+        log_restore("timeout", kernel=kernel_id)
+        logger.info("state restore skipped for kernel %s (circuit breaker open)", kernel_id)
+        return
+
+    timeout = float(solara.server.settings.state.connect_timeout)
+    future = _get_takeover_executor().submit(backend.takeover, kernel_id, shmac_candidates, schema_tag)
+    try:
+        result = future.result(timeout=timeout)
+    except concurrent.futures.TimeoutError:
+        # claim-or-delete (§5.1/§12 zombie fix): we degrade to an unpersisted kernel now, but the
+        # takeover already bumped (or will bump) the generation in the backend. Leaving the hash
+        # readable would let a LATER failover silently roll the user back to this pre-timeout
+        # snapshot after they diverged. So when the late takeover finally completes, use its result
+        # ONLY to fenced-delete the hash (fire-and-forget on the executor thread that completes it).
+        breaker.record_failure()
+        stats.incr("restore_attempts")
+        stats.record_backend_error("takeover timeout")
+        log_restore("timeout", kernel=kernel_id)
+
+        def _claim_or_delete(fut: "concurrent.futures.Future") -> None:
+            try:
+                res = fut.result()
+            except Exception:  # noqa
+                return
+            if res.reason in ("restored", "miss", "schema-reset") and res.generation:
+                try:
+                    backend.delete(kernel_id, generation=res.generation)
+                except Exception:  # noqa
+                    logger.exception("late takeover claim-or-delete failed for kernel %s", kernel_id)
+
+        future.add_done_callback(_claim_or_delete)
+        return
+    except Exception:  # noqa
+        breaker.record_failure()
+        stats.incr("restore_attempts")
+        stats.record_backend_error("takeover raised")
+        log_restore("timeout", kernel=kernel_id)
+        logger.exception("state takeover raised for kernel %s", kernel_id)
+        return
+
+    breaker.record_success()
+    if result.generation == 0:  # identity-mismatch (§5.1) - mirrors the in-memory hijack guard
+        stats.incr("restore_attempts")
+        logger.warning("state takeover identity mismatch for kernel %s (session hijack?); serving unpersisted", kernel_id)
+        return
+
+    try:
+        manager = solara_state.attach(
+            context,
+            backend,
+            session_hmac=shmac,
+            schema_tag=schema_tag,
+            generation=result.generation,
+            envelopes=result.fields,
+            restore_reason=result.reason,
+        )
+    except Exception:  # noqa - e.g. PersistKeyError from an unresolved class-body persist=True
+        logger.exception("state attach failed for kernel %s; serving unpersisted", kernel_id)
+        return
+
+    if manager.recovery_failed:
+        # all-or-nothing bail-out happened inside attach (§4.3): keep the manager (it exposes the
+        # recovery-failed state for a future canRecover:false) but do NOT start a worker - the
+        # kernel runs fresh.
+        return
+
+    worker = solara_state.KernelFlushWorker(
+        manager,
+        breaker=breaker,
+        has_connected_page=lambda: _has_connected_page(context),
+        on_superseded=lambda: context.close(reason="superseded"),
+    )
+    context.state_flush_worker = worker
+    worker.start()
+
+
+def _reuse_context_is_stale(context: VirtualKernelContext, backend) -> bool:
+    """Whether a reused in-memory context has been superseded in the shared backend (§5.1).
+
+    A fast double reconnect can land back on an instance whose old context is still alive after
+    another instance took over in between; resuming it blindly would roll the user back. Compare
+    the remembered generation with the backend's. On a peek failure or an open breaker, serve
+    in-memory (the documented TOCTOU closure: the fenced write path catches real mismatches).
+    Never raises. Called OUTSIDE ``_init_lock`` (backend I/O).
+    """
+    import solara.state as solara_state
+
+    manager = context.state_persistence
+    if manager is None or manager.disabled:
+        return False
+    breaker = solara_state.get_breaker()
+    if not breaker.allow():
+        return False
+    try:
+        # The redis backend builds its client with socket_timeout/socket_connect_timeout set to
+        # state.connect_timeout, so peek_generation (a single HGET) is bounded at the client level
+        # even on the reuse branch - a hung Redis cannot block the reconnect path. The breaker
+        # additionally bounds sustained brownouts.
+        stored = backend.peek_generation(context.id)
+        breaker.record_success()
+    except Exception:  # noqa
+        breaker.record_failure()
+        logger.exception("peek_generation failed for kernel %s; serving in-memory", context.id)
+        return False
+    if stored is None:
+        return False
+    return stored != manager.generation
+
+
+def _wire_kernel_streams(context: VirtualKernelContext, websocket: websocket.WebsocketWrapper) -> None:
     with context:
         assert has_current_context()
-        assert kernel is Kernel.instance()
-        kernel.shell_stream = WebsocketStreamWrapper(websocket, "shell")
-        kernel.control_stream = WebsocketStreamWrapper(websocket, "control")
-        kernel.session.websockets.add(websocket)
+        assert context.kernel is Kernel.instance()
+        context.kernel.shell_stream = WebsocketStreamWrapper(websocket, "shell")
+        context.kernel.control_stream = WebsocketStreamWrapper(websocket, "control")
+        context.kernel.session.websockets.add(websocket)
+
+
+def initialize_virtual_kernel(
+    session_id: str,
+    kernel_id: str,
+    websocket: websocket.WebsocketWrapper,
+    root_path: Optional[str] = None,
+    base_url: str = "",
+):
+    from solara.server import app as appmodule
+    import solara.state as solara_state
+
+    backend = solara_state.get_backend()
+
+    # Reserve or find the context slot under a small lock (no backend I/O here, §5.1). A brand-new
+    # context is created and registered immediately - the slot is "reserved" - so a concurrent
+    # reconnect for the same kernel finds it via the reuse branch (its state_persistence is still
+    # None then -> not stale) instead of racing a second takeover, while the takeover I/O itself
+    # runs off-lock below.
+    with _init_lock:
+        context = contexts.get(kernel_id)
+        # A context whose close() has begun must not be reused. After an evict/cull/supersede the
+        # client reconnects on the SAME kernel id (the socket dropped); it needs a FRESH context
+        # that restores from the backend, not the doomed one - reusing it would race close() and
+        # raise "Cannot connect a page to a closed kernel" in page_connect once closed_event is
+        # set. _teardown_done flips at the very start of close(), before the socket drop that
+        # triggers the reconnect, so it reliably flags the doomed context here. close() guards its
+        # own `del contexts` by identity, so overwriting the slot below is safe.
+        if context is not None and (context._teardown_done or context.closed_event.is_set()):
+            context = None
+        mismatch = context is not None and context.session_id != session_id
+        newly_created = False
+        if context is None:
+            # Bound how many live kernels one session cookie may create (client-chosen kernel_id +
+            # any-cookie-accepted-on-new-id would otherwise be an unbounded context/thread/redis-key
+            # amplifier). Reconnects reuse an existing kernel and never reach here, so this only
+            # gates genuinely new kernels. Cookieless clients each get a unique session id, so they
+            # never accumulate under one session.
+            # ADDITIVE: the durable-redis-key amplification this bounds only exists with persistence,
+            # so only enforce the cap when a backend is configured - kernel creation is byte-for-byte
+            # unchanged for deployments that do not opt into persistence.
+            max_per_session = solara.server.settings.kernel.max_per_session
+            if max_per_session and backend is not None:
+                live_for_session = sum(1 for c in contexts.values() if c.session_id == session_id)
+                if live_for_session >= max_per_session:
+                    logger.warning(
+                        "session %s already has %d live kernels (max_per_session=%d); refusing new kernel %s",
+                        redact_id(session_id),
+                        live_for_session,
+                        max_per_session,
+                        redact_id(kernel_id),
+                    )
+                    raise RuntimeError("too many live kernels for this session")
+            kernel = Kernel()
+            logger.info("new virtual kernel: %s", kernel_id)
+            context = contexts[kernel_id] = VirtualKernelContext(
+                id=kernel_id,
+                session_id=session_id,
+                kernel=kernel,
+                control_sockets=[],
+                widgets={},
+                templates={},
+                root_path=root_path,
+                base_url=base_url,
+            )
+            newly_created = True
+
+    if mismatch:
+        assert context is not None
+        # redact both session ids: they are bearer credentials for takeover once persistence is on.
+        # The client message must NOT echo them back either (it reaches an attacker's browser).
+        logger.critical(
+            "Session id mismatch when reusing kernel (session cookie lost or changed): %s != %s",
+            redact_id(context.session_id),
+            redact_id(session_id),
+        )
+        websocket.send_text("Session id mismatch when reusing kernel (session cookie lost or changed), please reload the page")
+        # to avoid very fast reconnects (we are in a thread anyway)
+        time.sleep(0.5)
+        raise SessionIdMismatchError("Session id mismatch")
+
+    if newly_created:
+        with context:
+            widgets.register_comm_target(context.kernel)
+            register_widget_control_comm_target(context.kernel)
+            appmodule.register_solara_comm_target(context.kernel)
+        if backend is not None:
+            _restore_on_connect(context, backend, session_id)
+    else:
+        # reuse branch (§5.1): verify ownership against the shared backend before serving
+        if backend is not None and context.state_persistence is not None and _reuse_context_is_stale(context, backend):
+            logger.info("virtual kernel %s superseded (generation mismatch); recreating with a fresh takeover", kernel_id)
+            # close the stale context (flush-and-leave; backend I/O, so OUTSIDE _init_lock), which
+            # frees the slot, then recurse to run the normal atomic takeover + restore.
+            context.close(reason="superseded")
+            return initialize_virtual_kernel(session_id, kernel_id, websocket, root_path=root_path, base_url=base_url)
+        logger.info("reusing virtual kernel: %s", kernel_id)
+        # A new kernel takes the event loop of the websocket that creates it. In threaded mode each
+        # websocket runs its own loop, which closes with that websocket, so move the kernel to the
+        # loop of this connection, the same way. Otherwise anything scheduled onto the kernel after
+        # a reconnect (task results, call_soon_threadsafe from other threads) lands on a closed loop.
+        context.event_loop = _get_or_create_event_loop()
+        worker = context.state_flush_worker
+        if worker is not None:
+            # a genuine client reconnect starts a new connection epoch: reset the one-re-takeover
+            # budget of the rejection protocol (§5.5)
+            worker.new_epoch()
+
+    _wire_kernel_streams(context, websocket)
     return context

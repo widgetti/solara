@@ -9,7 +9,7 @@ import sys
 import threading
 from collections import abc
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, List, Mapping, Optional, Tuple, Union
 from urllib.parse import urlencode
 
 if TYPE_CHECKING:
@@ -23,6 +23,7 @@ import solara
 
 SOLARA_ALLOW_OTHER_TRACER = os.environ.get("SOLARA_ALLOW_OTHER_TRACER", False) in (True, "True", "true", "1")
 ipyvuetify_major_version = int(ipyvuetify.__version__.split(".")[0])
+IPYVUETIFY_V3 = ipyvuetify_major_version == 3
 ipywidgets_major = int(ipywidgets.__version__.split(".")[0])
 
 try:
@@ -150,12 +151,12 @@ def _combine_classes(class_list: List[str]) -> str:
     return " ".join(class_list)
 
 
-def _flatten_style(style: Union[str, Dict, None] = None) -> str:
+def _flatten_style(style: Union[str, Mapping, None] = None) -> str:
     if style is None:
         return ""
     elif isinstance(style, str):
         return style
-    elif isinstance(style, dict):
+    elif isinstance(style, abc.Mapping):
         return ";".join(f"{k}:{v}" for k, v in style.items()) + ";"
     else:
         raise ValueError(f"Expected style to be a string or dict, got {type(style)}")

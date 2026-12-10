@@ -22,24 +22,18 @@ modules.export = {
     this.location = location + window.location.search;
     this.hash = window.location.hash;
     window.addEventListener("popstate", this.onPopState);
-    window.addEventListener("scroll", this.onScroll);
     window.addEventListener("hashchange", this.onHashChange);
     window.addEventListener("solara.pageReady", this.onPageLoad);
   },
   destroyed() {
     window.removeEventListener("popstate", this.onPopState);
-    window.removeEventListener("scroll", this.onScroll);
     window.removeEventListener("hashchange", this.onHashChange);
     window.removeEventListener("solara.pageReady", this.onPageLoad);
   },
+  unmounted() {
+    this.$options.destroyed.call(this);
+  },
   methods: {
-    onScroll() {
-      window.history.replaceState(
-        { top: document.documentElement.scrollTop },
-        null,
-        window.location.href
-      );
-    },
     onPopState(event) {
       if (!window.location.pathname.startsWith(solara.rootPath)) {
         throw `window.location.pathname = ${window.location.pathname}, but it should start with the solara.rootPath = ${solara.rootPath}`;
@@ -49,6 +43,9 @@ modules.export = {
       if (event.state) {
         const top = event.state.top;
         /*
+        // We no longer save the scroll position on every scroll event: Safari throws a
+        // SecurityError after 100 history.replaceState calls in 10 seconds.
+        // To restore it, save it once, right before the pushState in the location watcher.
         // we'd like to restore the scroll position, but we do not know when yet
         // maybe we will have a life cycle hook for this in the future
         setTimeout(() => {

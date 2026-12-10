@@ -27,7 +27,7 @@ import solara.server.server
 import solara.server.settings
 from solara.server import reload
 from solara.server.starlette import ServerStarlette
-from solara.server.threaded import ServerBase
+from solara.server.threaded import SERVER_START_TIMEOUT, ServerBase
 
 if typing.TYPE_CHECKING:
     import playwright.sync_api
@@ -38,8 +38,9 @@ logger = logging.getLogger("solara.pytest_plugin")
 
 # support for pytest-xdist
 worker = os.environ.get("PYTEST_XDIST_WORKER", "gw0")
-# +100 so we do not interfere with the solara integration tests, +1 worker id to avoid port conflicts with other workers
-TEST_PORT_START = int(os.environ.get("PORT", "18765")) + int(worker[2:]) + 100
+# +100 so we do not interfere with the solara integration tests, and 10 ports per worker id, since
+# each worker can run a solara, jupyter and voila server (+1 spacing would make workers collide)
+TEST_PORT_START = int(os.environ.get("PORT", "18765")) + int(worker[2:]) * 10 + 100
 
 TEST_HOST = solara.server.settings.main.host
 TIMEOUT = float(os.environ.get("SOLARA_PW_TIMEOUT", "18"))
@@ -226,7 +227,13 @@ def solara_app(solara_server):
         if isinstance(app, str):
             app = solara.server.app.AppScript(app)
             if init:
-                app.init()
+                try:
+                    app.init()
+                except BaseException:
+                    # detach the reloader, or every later test fails with "Previous reloader
+                    # still had a on_change attached" instead of only this one
+                    app.close()
+                    raise
         used_app = app
         solara.server.app.apps["__default__"] = app
         try:
@@ -266,6 +273,11 @@ def SyncWrapper():
 
 @contextlib.contextmanager
 def _solara_test(solara_server, solara_app, page_session: "playwright.sync_api.Page", require_vuetify_warmup: bool):
+    # Leave the previous test's page first. Once its kernel is closed (by the previous test's
+    # solara_app teardown, or by solara_app below), that page reloads itself in development
+    # mode about 3 seconds later, and when the page below takes longer to load (slow CI
+    # runners), that reload aborts it with net::ERR_ABORTED.
+    page_session.goto("about:blank")
     with solara_app("solara.test.pytest_plugin:SyncWrapper"):
         id = str(uuid.uuid4())
         run_events[id] = run_event = threading.Event()
@@ -308,6 +320,12 @@ def _solara_test(solara_server, solara_app, page_session: "playwright.sync_api.P
             if id in used_contexts:
                 # handle when run_event.wait(10) fails
                 del used_contexts[id]
+                # the page-close beacon from the browser is best-effort: the about:blank
+                # navigation can abort it (seen on loaded windows CI runners), and then the
+                # kernel context lingers until the cull timeout. Close it server-side instead
+                # of failing the teardown.
+                if not context.closed_event.wait(10):
+                    context.close(reason="page-close")
                 assert context.closed_event.wait(10)
 
 
@@ -318,6 +336,12 @@ def solara_test(solara_server, solara_app, page_session: "playwright.sync_api.Pa
         yield
 
 
+# Jupyter Lab and Voila start as subprocesses that load many extensions, which took more
+# than the default 30 seconds on a busy Windows CI runner (the server was up 1.7 s too late).
+# A larger SOLARA_TEST_SERVER_START_TIMEOUT still wins.
+SUBPROCESS_SERVER_START_TIMEOUT = max(SERVER_START_TIMEOUT, 120.0)
+
+
 class ServerVoila(ServerBase):
     popen = None
 
@@ -326,9 +350,14 @@ class ServerVoila(ServerBase):
         super().__init__(port, host)
 
     def has_started(self):
+        # the thread only spawns the subprocess, so self.error cannot catch a dying server:
+        # fail fast with the real cause instead of waiting for the full startup timeout
+        if self.popen is not None and self.popen.poll() is not None:
+            raise RuntimeError(f"voila server process exited with return code {self.popen.returncode}")
         try:
-            return requests.get(self.base_url).status_code // 100 in [2, 3]
-        except requests.exceptions.ConnectionError:
+            # a timeout per probe, so one hanging probe cannot outlast wait_until_serving's budget
+            return requests.get(self.base_url, timeout=5).status_code // 100 in [2, 3]
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
             return False
 
     def signal_stop(self):
@@ -361,9 +390,14 @@ class ServerJupyter(ServerBase):
         super().__init__(port, host)
 
     def has_started(self):
+        # the thread only spawns the subprocess, so self.error cannot catch a dying server:
+        # fail fast with the real cause instead of waiting for the full startup timeout
+        if self.popen is not None and self.popen.poll() is not None:
+            raise RuntimeError(f"jupyter server process exited with return code {self.popen.returncode}")
         try:
-            return requests.get(self.base_url).status_code // 100 in [2, 3]
-        except requests.exceptions.ConnectionError:
+            # a timeout per probe, so one hanging probe cannot outlast wait_until_serving's budget
+            return requests.get(self.base_url, timeout=5).status_code // 100 in [2, 3]
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
             return False
 
     def signal_stop(self):
@@ -396,7 +430,7 @@ def voila_server(pytestconfig: Any, notebook_path):
     server = ServerVoila(notebook_path, port, host)
     try:
         server.serve_threaded()
-        server.wait_until_serving()
+        server.wait_until_serving(SUBPROCESS_SERVER_START_TIMEOUT)
         yield server
     finally:
         server.stop_serving()
@@ -413,7 +447,7 @@ def jupyter_server(pytestconfig: Any, notebook_path):
     server = ServerJupyter(notebook_path, port, host)
     try:
         server.serve_threaded()
-        server.wait_until_serving()
+        server.wait_until_serving(SUBPROCESS_SERVER_START_TIMEOUT)
         yield server
     finally:
         server.stop_serving()
@@ -651,9 +685,11 @@ def compare_default(reference, result, threshold=0.1):
     from PIL import Image
     from pixelmatch.contrib.PIL import pixelmatch
 
-    difference = Image.new("RGB", reference.size)
+    # pixelmatch 0.4 writes RGBA data into the diff image, older versions accept RGBA too
+    difference = Image.new("RGBA", reference.size)
     diff = pixelmatch(reference, result, difference, threshold=threshold)
-    return diff, difference
+    # return RGB as before, so the diff can still be saved in formats without alpha, like JPEG
+    return diff, difference.convert("RGB")
 
 
 @pytest.fixture

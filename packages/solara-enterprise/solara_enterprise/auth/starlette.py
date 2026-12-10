@@ -48,12 +48,22 @@ def check_oauth():
 init()
 
 
+def _effective_base_url(request: Request) -> str:
+    if settings.main.base_url:
+        base_url = settings.main.base_url
+        return base_url if base_url.endswith("/") else base_url + "/"
+    from solara.server import starlette as solara_starlette
+
+    root_path, _ = solara_starlette._resolve_request_root_path(request.scope, request.headers)
+    return solara_starlette._resolve_request_base_url(request, root_path)
+
+
 async def authorize(request: Request):
     check_oauth()
     assert oauth is not None
     assert oauth.oauth1 is not None
 
-    org_url = request.session.pop("redirect_uri", settings.main.base_url + "/")
+    org_url = request.session.pop("redirect_uri", _effective_base_url(request))
 
     token = await oauth.oauth1.authorize_access_token(request)
     # workaround: if token is set in the session in one piece, it is not saved, so we
@@ -92,7 +102,7 @@ async def login(request: Request, redirect_uri: Optional[str] = None):
         # where it detect we the OAuth.required=True setting, leading to a redirect
         request.session["redirect_uri"] = str(request.url.path)
     request.session["client_id"] = settings.oauth.client_id
-    result = await oauth.oauth1.authorize_redirect(request, str(settings.main.base_url) + "_solara/auth/authorize")
+    result = await oauth.oauth1.authorize_redirect(request, _effective_base_url(request) + "_solara/auth/authorize")
     return result
 
 

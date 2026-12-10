@@ -1,12 +1,15 @@
+import collections
 import contextlib
 import hashlib
 import json
 import logging
 import os
 import sys
+import threading
 import time
+import urllib.parse
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, TypeVar, Union
+from typing import Dict, List, Optional, OrderedDict, Tuple, TypeVar, Union
 
 import ipykernel
 import ipyvue
@@ -25,6 +28,122 @@ from .kernel import Kernel, deserialize_binary_message
 from .kernel_context import initialize_virtual_kernel
 
 COOKIE_KEY_SESSION_ID = "solara-session-id"
+# Safari refuses the Secure session cookie from http://localhost (https://bugs.webkit.org/show_bug.cgi?id=218980),
+# so on http://localhost we also set this SameSite=Lax copy without Secure
+COOKIE_KEY_SESSION_ID_LAX = "solara-session-id-lax"
+
+_INVALID_ROOT_PATH_CHARS = frozenset("\\:?#\"'`<>;")
+_MAX_LOG_HEADER_LENGTH = 200
+_MAX_SESSION_REQUEST_URLS = 10_000
+_session_request_urls_lock = threading.Lock()
+_session_request_urls: "OrderedDict[str, Tuple[str, str]]" = collections.OrderedDict()
+
+
+def truncate_log_value(value: str, max_length: int = _MAX_LOG_HEADER_LENGTH) -> str:
+    if len(value) <= max_length:
+        return value
+    return value[:max_length] + "...(truncated)"
+
+
+def validate_root_path(value: str) -> Optional[str]:
+    """Validate a request-supplied root path (such as Script-Name / X-Script-Name).
+
+    Returns a normalized plain absolute path with no trailing slash ("" for "/"),
+    or None if the value is not a safe plain absolute path.
+    """
+    if not value or not value.startswith("/") or value.startswith("//"):
+        return None
+    if "//" in value:
+        return None
+    if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F or ch in _INVALID_ROOT_PATH_CHARS for ch in value):
+        return None
+    normalized = value.rstrip("/")
+    if any(segment in (".", "..") for segment in normalized.split("/")):
+        return None
+    decoded = urllib.parse.unquote(normalized)
+    if "\x00" in decoded or any(segment in (".", "..") for segment in decoded.replace("\\", "/").split("/")):
+        return None
+    parsed = urllib.parse.urlsplit(normalized)
+    if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or parsed.path != normalized:
+        return None
+    return normalized
+
+
+def set_session_request_urls(session_id: str, *, root_path: str, base_url: str) -> None:
+    """Remember validated per-session root_path and base_url in a bounded LRU map."""
+    if not session_id or session_id.startswith("session-id-cookie-unavailable:"):
+        return
+    with _session_request_urls_lock:
+        _session_request_urls[session_id] = (root_path, base_url)
+        _session_request_urls.move_to_end(session_id)
+        while len(_session_request_urls) > _MAX_SESSION_REQUEST_URLS:
+            _session_request_urls.popitem(last=False)
+
+
+def get_session_request_urls(session_id: str) -> Tuple[Optional[str], str]:
+    if not session_id or session_id.startswith("session-id-cookie-unavailable:"):
+        return None, ""
+    with _session_request_urls_lock:
+        entry = _session_request_urls.get(session_id)
+        if entry is None:
+            return None, ""
+        _session_request_urls.move_to_end(session_id)
+        return entry
+
+
+def _current_kernel_context_or_none():
+    """Return the active kernel context, or None. Never raises.
+
+    With ``SOLARA_KERNEL_THREADED=False`` an HTTP request runs with no context
+    variable set, and ``has_current_context()`` raises there instead of returning False.
+    """
+    from . import kernel_context
+
+    try:
+        if kernel_context.has_current_context():
+            return kernel_context.get_current_context()
+    except RuntimeError:
+        pass
+    return None
+
+
+def get_root_path() -> str:
+    """Return the effective root path for the current kernel context or deployment.
+
+    Precedence:
+    1. Explicit operator setting (SOLARA_ROOT_PATH / settings.main.root_path)
+    2. Current kernel context's per-session validated root_path
+    3. ""
+    """
+    if settings.main.root_path is not None:
+        return settings.main.root_path.rstrip("/")
+    ctx = _current_kernel_context_or_none()
+    if ctx is not None:
+        if ctx.root_path is not None:
+            return ctx.root_path.rstrip("/")
+    return ""
+
+
+def get_base_url() -> str:
+    """Return the effective base URL for the current kernel context or deployment.
+
+    Precedence:
+    1. Explicit operator setting (SOLARA_BASE_URL / settings.main.base_url)
+    2. Current kernel context's per-session base_url
+    3. ""
+    """
+    if settings.main.base_url:
+        return settings.main.base_url
+    ctx = _current_kernel_context_or_none()
+    if ctx is not None:
+        if ctx.base_url:
+            return ctx.base_url
+    return ""
+
+
+def get_session_id_cookie(cookies) -> Optional[str]:
+    return cookies.get(COOKIE_KEY_SESSION_ID) or cookies.get(COOKIE_KEY_SESSION_ID_LAX)
+
 
 T = TypeVar("T")
 
@@ -124,13 +243,26 @@ async def app_loop(
     kernel_id: str,
     page_id: str,
     user: dict = None,
+    root_path: Optional[str] = None,
+    base_url: Optional[str] = None,
 ):
-    context = initialize_virtual_kernel(session_id, kernel_id, ws)
+    context = initialize_virtual_kernel(
+        session_id,
+        kernel_id,
+        ws,
+        root_path=root_path,
+        base_url=base_url or "",
+    )
     if context is None:
         logging.warning("invalid kernel id: %r", kernel_id)
         # to avoid very fast reconnects (we are in a thread anyway)
         time.sleep(0.5)
         return
+    # Reconnects reuse an existing kernel context; refresh its session URLs here.
+    if root_path is not None:
+        context.root_path = root_path
+    if base_url:
+        context.base_url = base_url
 
     if settings.main.tracer:
         import viztracer
@@ -142,8 +274,8 @@ async def app_loop(
         run_context = solara.util.nullcontext()
 
     kernel = context.kernel
+    connection = context.page_connect(page_id)
     try:
-        context.page_connect(page_id)
         with run_context, context:
             if user:
                 from solara_enterprise.auth import user as solara_user
@@ -174,13 +306,17 @@ async def app_loop(
                 t1 = time.time()
                 # we don't want to have the kernel closed while we are processing a message
                 # therefore we use this mutex that is also used in the context.close method
+                shutdown = False
                 with context.lock:
                     if context.closed_event.is_set():
                         return
                     if not process_kernel_messages(kernel, msg):
-                        # if we shut down the kernel, we do not keep the page session alive
-                        context.close()
-                        return
+                        shutdown = True
+                if shutdown:
+                    # if we shut down the kernel, we do not keep the page session alive. close()
+                    # OUTSIDE context.lock: its persistence teardown does backend I/O (§5.3)
+                    context.close()
+                    return
                 t2 = time.time()
                 if settings.main.timing:
                     widgets_ids_after = set(patch.widgets)
@@ -191,7 +327,7 @@ async def app_loop(
                         f" widget: created: {created_widgets_count} closed: {close_widgets_count}"
                     )
     finally:
-        context.page_disconnect(page_id)
+        context.page_disconnect(page_id, connection)
 
 
 def process_kernel_messages(kernel: Kernel, msg: Dict) -> bool:
@@ -242,7 +378,10 @@ def process_kernel_messages(kernel: Kernel, msg: Dict) -> bool:
         return True
     elif msg_type in ["comm_info_request"]:
         content = msg["content"]
-        target_name = msg.get("target_name", None)
+        # target_name lives in the message CONTENT (Jupyter protocol); reading it from the
+        # top-level msg made the filter always None, so the reply leaked non-widget comms
+        # (solara.control) to the widget manager, which then request_state's them.
+        target_name = content.get("target_name", None)
 
         comms = {
             k: dict(target_name=v.target_name)
@@ -301,7 +440,7 @@ def read_root(
     else:
         nbextensions, nbextensions_hashes = [], {}
 
-    from markupsafe import Markup
+    from markupsafe import Markup, escape
 
     def resolve_static_path(path: str) -> Path:
         # this solve a similar problem as the starlette and flask endpoints
@@ -338,34 +477,63 @@ def read_root(
             content_utf8 = content.decode("utf-8")
             code = f'<style class="solara-template-css">/*\npath={path}\n*/\n{content_utf8}</style>'
         else:
-            code = f'<link rel="stylesheet" type="text/css" href="{url}" class="solara-template-css">'
+            escaped_url = escape(url)
+            code = f'<link rel="stylesheet" type="text/css" href="{escaped_url}" class="solara-template-css">'
         return Markup(code)
+
+    def versioned_asset_url(path: str) -> str:
+        # for files the page fetches itself; the content hash lets the server mark them immutable
+        _, hash = solara.util.get_file_hash(resolve_static_path(path))
+        return f"{root_path}{path}?v={hash}"
 
     def include_js(path: str, module=False) -> Markup:
         filepath = resolve_static_path(path)
         content, hash = solara.util.get_file_hash(filepath)
         content_utf8 = content.decode("utf-8")
         url = f"{root_path}{path}?v={hash}"
-        # when < 10k we embed, but if we use currentScript, it can break things
-        embed = len(content) < 1024 * 10 and b"currentScript" not in content
+        # main-vuetify.js must be embedded on the Jupyter ipypopout page,
+        # where /solara/static/main-vuetify.js is not a valid static asset URL.
+        embed = (len(content) < 1024 * 10 or path == "/static/main-vuetify.js") and b"currentScript" not in content
         if embed:
             if module:
                 code = f'<script type="module">/*\npath={path}\n*/{content_utf8}</script>'
             else:
                 code = f"<script>/*\npath={path}\n*/{content_utf8}</script>"
         else:
+            escaped_url = escape(url)
             if module:
-                code = f'<script type="module" src="{url}"></script>'
+                code = f'<script type="module" src="{escaped_url}"></script>'
             else:
-                code = f'<script src="{url}"></script>'
+                code = f'<script src="{escaped_url}"></script>'
         return Markup(code)
+
+    module_urls = []
+    try:
+        import ipyvue
+
+        if hasattr(ipyvue, "define_module"):
+            from solara.server import esm_vue
+
+            module_urls += esm_vue.get_module_urls(root_path=root_path)
+    except ModuleNotFoundError:
+        pass
+    try:
+        import ipyreact  # noqa: F401
+
+        from solara.server import esm
+
+        module_urls += esm.get_module_urls(root_path=root_path)
+    except ModuleNotFoundError:
+        pass
 
     resources = {
         "theme": "light",
+        "module_urls": module_urls,
         "nbextensions": nbextensions,
         "nbextensions_hashes": nbextensions_hashes,
         "include_css": include_css,
         "include_js": include_js,
+        "versioned_asset_url": versioned_asset_url,
     }
     template: jinja2.Template = get_jinja_env(app_name="__default__").get_template(template_name)
     pre_rendered_html = ""
@@ -382,7 +550,7 @@ def read_root(
         # solara acts as a proxy
         cdn = f"{root_path}/_solara/cdn"
     else:
-        cdn = solara.settings.assets.cdn
+        cdn = solara.settings.assets.cdn.rstrip("/")
 
     if jupyter_root_path is None:
         jupyter_root_path = f"{root_path}/jupyter"
@@ -393,6 +561,9 @@ def read_root(
         "root_path": root_path,
         "jupyter_root_path": jupyter_root_path,
         "force_refresh": settings.theme.force_refresh,
+        # opaque asset hash baked into the page; the client compares it against the app-status
+        # reply on reconnect to decide soft-remount vs hard-refresh (design §6.1)
+        "client_version": app.client_version(),
         "resources": resources,
         "theme": settings.theme.dict(),
         "production": settings.main.mode == "production",
@@ -423,6 +594,71 @@ def find_prefixed_directory(path):
 
 
 @solara.memoize(storage=cache_memory)
+def public_directories() -> List[Path]:
+    from . import app as appmod
+
+    return [app.directory.parent / "public" for app in appmod.apps.values()]
+
+
+_content_hash_cache: Dict[str, str] = {}
+
+
+def _md5() -> "hashlib._Hash":
+    if sys.version_info[:2] < (3, 9):
+        # usedforsecurity is only available in Python 3.9+
+        return hashlib.new("md5")
+    return hashlib.new("md5", usedforsecurity=False)  # type: ignore
+
+
+def file_content_hash(path: Path) -> str:
+    """md5 of a file's content, as used in ?v=<hash> urls.
+
+    In production files do not change on disk while the server runs, so each file is
+    hashed once. In development they do, so the current content is hashed on every call.
+    """
+    key = str(path)
+    if settings.main.mode == "production" and key in _content_hash_cache:
+        return _content_hash_cache[key]
+    h = _md5()
+    h.update(path.read_bytes())
+    digest = _content_hash_cache[key] = h.hexdigest()
+    return digest
+
+
+def public_url_content_hash(filename: str) -> Optional[str]:
+    """Short content hash of a file served at /static/public/<filename>, or None."""
+    for directory in public_directories():
+        path = (directory / filename).resolve()
+        if not str(path).startswith(str(directory.resolve())):
+            return None
+        if path.exists():
+            return file_content_hash(path)[:12]
+    return None
+
+
+_PUBLIC_PREFIX = "/static/public/"
+
+
+def versioned_url(url: str, root_path: Optional[str] = None) -> str:
+    """Append ?v=<content-hash> to urls solara serves itself.
+
+    The same url is used for the modulepreload hint in the page and the
+    Module widget, so the preload always hits the cache; the static file
+    handlers send long-lived cache headers when the hash matches (see starlette.py).
+    Urls with an existing query string keep it. Solara's urls get the deployment
+    root path (e.g. /myapp), because the browser resolves them against the page's
+    origin; external urls pass through unchanged.
+    """
+    if not url.startswith(_PUBLIC_PREFIX):
+        return url
+    if "?" not in url:
+        digest = public_url_content_hash(url[len(_PUBLIC_PREFIX) :])
+        if digest:
+            url = f"{url}?v={digest}"
+    effective_root_path = get_root_path() if root_path is None else root_path.rstrip("/")
+    return effective_root_path + url
+
+
 def get_nbextensions_directories() -> List[Path]:
     from jupyter_core.paths import jupyter_path
 
@@ -438,7 +674,8 @@ def get_nbextensions_directories() -> List[Path]:
 
 
 @solara.memoize(storage=cache_memory)
-def get_nbextensions() -> Tuple[List[str], Dict[str, Optional[str]]]:
+def get_nbextension_names() -> List[str]:
+    """The enabled nbextensions that are installed (read from the notebook config once)."""
     from jupyter_core.paths import jupyter_config_path
 
     paths = [Path(p) / "nbconfig" for p in jupyter_config_path()]
@@ -456,29 +693,52 @@ def get_nbextensions() -> Tuple[List[str], Dict[str, Optional[str]]]:
         logger.info(f"nbextension {name} not found")
         return False
 
-    def hash_extension(name):
-        if sys.version_info[:2] < (3, 9):
-            # usedforsecurity is only available in Python 3.9+
-            h = hashlib.new("md5")
-        else:
-            h = hashlib.new("md5", usedforsecurity=False)  # type: ignore
+    return [name for name, enabled in load_extensions.items() if enabled and (name not in nbextensions_ignorelist) and exists(name)]
 
-        for directory in nbextensions_directories:
-            try:
-                file_path = directory / (name + ".js")
-                if file_path.exists():
-                    for file in directory.glob("**/*.*"):
-                        if file.is_file():  # Otherwise directories with a dot in the name are included
-                            data = file.read_bytes()
-                            h.update(data)
-            except PermissionError:
-                logger.warning(f"Caught PermissionError while checking for existence of nbextension {name!r} at path: {file_path}. This path will be ignored.")
 
-        return h.hexdigest()
+def get_nbextensions() -> Tuple[List[str], Dict[str, Optional[str]]]:
+    nbextensions = get_nbextension_names()
+    return nbextensions, {name: nbextension_hash(name) for name in nbextensions}
 
-    nbextensions: List[str] = [name for name, enabled in load_extensions.items() if enabled and (name not in nbextensions_ignorelist) and exists(name)]
-    nbextensions_hashes = {name: hash_extension(name) for name in nbextensions}
-    return nbextensions, nbextensions_hashes
+
+def nbextension_root(name: str) -> Optional[Path]:
+    """The resolved folder an nbextension owns, or None when it is not installed.
+
+    jupyter-vue/ for jupyter-vue/extension, or the file itself for a top level extension,
+    from the first nbextensions directory that holds it: the order StaticNbFiles serves
+    from. Resolved, so a symlinked install (jupyter nbextension install --symlink,
+    common in development) points at the real files.
+    """
+    for directory in nbextensions_directories:
+        try:
+            if (directory / (name + ".js")).exists():
+                owned = directory / name.split("/")[0] if "/" in name else directory / (name + ".js")
+                return owned.resolve()
+        except PermissionError:
+            logger.warning(f"Caught PermissionError while checking for existence of nbextension {name!r} in {directory}. This path will be ignored.")
+    return None
+
+
+_nbextension_hash_cache: Dict[str, str] = {}
+
+
+def nbextension_hash(name: str) -> str:
+    """md5 over the names and content of the files in the folder an nbextension owns.
+
+    Like file_content_hash: computed once in production, from the current files on every
+    call in development.
+    """
+    if settings.main.mode == "production" and name in _nbextension_hash_cache:
+        return _nbextension_hash_cache[name]
+    h = _md5()
+    root = nbextension_root(name)
+    if root is not None:
+        files = [root] if root.is_file() else sorted(path for path in root.rglob("*") if path.is_file())
+        for file in files:
+            h.update(file.relative_to(root).as_posix().encode())
+            h.update(file.read_bytes())
+    digest = _nbextension_hash_cache[name] = h.hexdigest()
+    return digest
 
 
 nbextensions_directories = get_nbextensions_directories()

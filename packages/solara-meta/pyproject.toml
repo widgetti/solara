@@ -11,13 +11,13 @@ license = {file = "LICENSE"}
 requires-python = ">=3.8"
 classifiers = ["License :: OSI Approved :: MIT License"]
 dynamic = ["description"]
-version = "1.57.3"
+version = "1.68.0"
 packages = [
     { include = "solara" }
 ]
 dependencies = [
-    "solara-ui[all]==1.57.3",
-    "solara-server[starlette,dev]==1.57.3"
+    "solara-ui[all]==1.68.0",
+    "solara-server[starlette,dev]==1.68.0"
 ]
 
 [project.urls]
@@ -29,15 +29,25 @@ all = [
     "solara[assets]",
     "solara[documentation]",
     "solara[pytest]",
-    "solara[dev]"
+    "solara[dev]",
+    "solara[brotli]"
+]
+
+redis = [
+    "solara-ui[redis]"
+]
+
+# opt-in brotli compression of static files (gzip otherwise)
+brotli = [
+    "solara-server[brotli]"
 ]
 
 assets = [
-    "solara-assets==1.57.3"
+    "solara-assets2==1.1.0"
 ]
 
 documentation = [
-    "bqplot",
+    "bqplot<0.13",  # reacton 1.10 references bqplot.marks.ScatterGL, which 0.13 moved to bqplot-gl
     "altair",
     "folium",
     "ipycanvas",
@@ -47,6 +57,7 @@ documentation = [
     "vega_datasets",
     "openai",
     "plotly",
+    "anywidget",  # plotly>=6 builds FigureWidget (used by FigurePlotly) on anywidget, but does not require it
     "vaex-core ; python_version < '3.11'",
     "vaex-hdf5 ; python_version < '3.11'",
     "tiktoken; python_version >= '3.9'",
@@ -55,14 +66,14 @@ documentation = [
 
 # for backwards compatibility to support solara[pytest]
 pytest = [
-    "pytest-ipywidgets[all]==1.57.3"
+    "pytest-ipywidgets[all]==1.68.0"
 ]
 
 # for backwards compatibility to support solara[dev]
 dev = [
     "codespell",
     "python-dotenv",
-    "bqplot",
+    "bqplot<0.13",  # reacton 1.10 references bqplot.marks.ScatterGL, which 0.13 moved to bqplot-gl
     "bqplot-image-gl",
     "ipyaggrid",
     "ipyreact",
@@ -77,16 +88,18 @@ dev = [
     "types-PyYAML",
     "objgraph",
     "pytest",
-    "pytest-tornasync",
+    "pytest-asyncio",  # replaces pytest-tornasync, which ran async tests on an implicit global loop
     "pytest-mock",
     "pytest-cov",
     "pytest-timeout",
+    "fakeredis[lua]",  # in-process redis (with Lua) for the state-backend contract + failover tests
     "pre-commit",
     "ruff",
     "bump2version",
     "playwright",
     "pytest-playwright",
     "polars",
+    "pyarrow",  # polars needs it to convert pandas>=3 dataframes (non-numpy-backed string columns)
     "numpy<2",
 ]
 

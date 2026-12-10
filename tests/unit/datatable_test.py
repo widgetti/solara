@@ -10,6 +10,7 @@ import polars as pl
 import pandas as pd
 
 from solara.components.datatable import DataTable, DataTableWidget
+from solara.util import IPYVUETIFY_V3
 
 
 HERE = Path(__file__).parent
@@ -37,12 +38,18 @@ for col in df_pandas.columns:
             print(f"Could not convert object column {col} to string: {e}")
             # Handle specific conversion errors if necessary
 
+dfs = [pytest.param(df_pandas, id="pandas")]
 if vaex is not None:
-    df_vaex = vaex.from_pandas(df_pandas)
-df_polars = pl.from_pandas(df_pandas)
+    dfs.insert(0, pytest.param(vaex.from_pandas(df_pandas), id="vaex"))
+# a conversion failure should skip only the polars case, not kill collection of the whole module
+# (a module-level ImportError here failed every scheduled CI run, blocking the lock refresh)
+try:
+    dfs.append(pytest.param(pl.from_pandas(df_pandas), id="polars"))
+except ImportError as e:
+    dfs.append(pytest.param(None, id="polars", marks=pytest.mark.skip(reason=f"polars conversion failed: {e}")))
 
 
-@pytest.mark.parametrize("df", [df_vaex, df_pandas, df_polars] if vaex is not None else [df_pandas, df_polars])
+@pytest.mark.parametrize("df", dfs)
 def test_render(df):
     @solara.component
     def Test():
@@ -51,3 +58,6 @@ def test_render(df):
     widget, rc = solara.render_fixed(Test(), handle_error=False)
     assert isinstance(widget, DataTableWidget)
     assert len(widget.items) == 20
+    expected_keys = {"title", "key", "sortable"} if IPYVUETIFY_V3 else {"text", "value", "sortable"}
+    assert set(widget.headers[0]) == expected_keys
+    assert ("v-data-table-server" in widget.template.template) is IPYVUETIFY_V3

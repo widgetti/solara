@@ -24,7 +24,7 @@ DEBUG = False
 
 solara_root = Path(solara.__file__).parent
 
-DefaultLayout = solara.AppLayout
+DefaultLayout: Any = solara.AppLayout  # type: ignore[has-type]
 _redirects: Dict[str, str] = {}
 
 
@@ -115,15 +115,24 @@ def RoutingProvider(children: List[reacton.core.Element] = [], routes: List[sola
     solara.routing.router_context.provide(solara.routing.Router(path, routes=routes, set_path=set_path_with_redirect))
 
     def get_nav_widget():
-        # not sure why get_widget(nav) does not work
-        nav_widget.current = solara.get_widget(main).children[0]  # type: ignore
+        # get_widget(nav) did not work when this was written (2023, "not sure why"): reacton's
+        # get_widget only searched the current component context, and nav is reconciled in the
+        # VBox component's child context. reacton 1.7.2 (dfdca66) made it search child contexts,
+        # and solara requires reacton>=1.9, so the detour via get_widget(main).children[0] is gone.
+        nav_widget.current = solara.get_widget(nav)  # type: ignore
 
     import solara.widgets as w
 
     nav_widget = solara.use_ref(cast(Optional[w.Navigator], None))
     if nav_widget.current:
         nav_widget.current.location = path
-    solara.use_effect(get_nav_widget)
+    # run once: the root element of this component is always the same VBox at the same slot, so
+    # reacton updates those widgets in place instead of replacing them, and the Navigator widget
+    # stays the same object for the lifetime of the app. Running the effect on every render would
+    # queue a widget lookup for an element of a render pass that is never reconciled, get_widget
+    # then raises from inside the effect and the traceback replaces the whole app
+    # (see widgetti/reacton#54, fixed in reacton 1.10.3).
+    solara.use_effect(get_nav_widget, [])
 
     if solara.checks.should_perform_solara_check():
         children = [solara.checks.SolaraCheck(), *children]
@@ -207,6 +216,19 @@ def RenderPage(main_name: str = "Page"):
         path = cast(Path, route_current.data)
         if path.suffix == ".md":
             component = route_current.component or solara.Markdown
+            md_kwargs: Dict[str, Any] = {"unsafe_solara_execute": True}
+            target_fn = getattr(component, "func", component)
+            try:
+                sig = inspect.signature(target_fn)
+            except (TypeError, ValueError):
+                sig = None
+            if sig is not None:
+                param = sig.parameters.get("unsafe_allow_html")
+                accepts_kw = (param is not None and param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)) or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+                if accepts_kw:
+                    md_kwargs["unsafe_allow_html"] = True
             with solara.HBox() as navigation:
                 if routes_siblings_index > 0:
                     prev = routes_siblings[routes_siblings_index - 1]
@@ -226,9 +248,9 @@ def RenderPage(main_name: str = "Page"):
                         solara.Button(
                             icon_name="mdi-pencil", icon=True, href=url, target="_blank", style={"position": "absolute", "top": "0px", "right": "0px"}
                         )
-                    component(path.read_text(encoding="utf-8"), unsafe_solara_execute=True)
+                    component(path.read_text(encoding="utf-8"), **md_kwargs)
             else:
-                content = component(path.read_text(encoding="utf-8"), unsafe_solara_execute=True)
+                content = component(path.read_text(encoding="utf-8"), **md_kwargs)
 
             main = solara.Div(
                 classes=["solara-autorouter-content"],

@@ -1,5 +1,6 @@
 import abc
 import logging
+import sys
 import warnings
 from typing import Callable, List, Optional, Tuple, Union, cast
 
@@ -55,9 +56,16 @@ class Router:
         self.routes = routes
         self.root_path = ""
         if _using_solara_server():
-            import solara.server.settings
+            # The module-level router_context default below creates a Router while solara is
+            # imported. Importing solara.server.server there would import solara.server.app
+            # before the CLI sets SOLARA_APP, so only use it when it is already loaded.
+            server = sys.modules.get("solara.server.server")
+            if server is not None:
+                self.root_path = server.get_root_path()
+            else:
+                import solara.server.settings
 
-            self.root_path = solara.server.settings.main.root_path or ""
+                self.root_path = (solara.server.settings.main.root_path or "").rstrip("/")
         # each route in this list corresponds to a part in self.parts
         self.path_routes: List["solara.Route"] = []
         self.path_routes_siblings: List[List["solara.Route"]] = []  # siblings including itself

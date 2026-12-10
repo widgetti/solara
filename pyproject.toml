@@ -21,6 +21,7 @@ dependencies = [
     "ipyvue>=1.9.0",
     "requests",
     "humanize",
+    "executing",
 ]
 
 [project.urls]
@@ -70,10 +71,17 @@ markdown = [
     "markdown",
     "pymdown-extensions",
     "pygments",
+    "nh3>=0.2.13",
 ]
 
 cache = [
     "cachetools"
+]
+
+# the redis state backend for opt-in reactive state persistence (imported lazily, only when
+# SOLARA_STATE_BACKEND=redis). Not a hard dependency. Covers Valkey/KeyDB/Dragonfly via redis-py.
+redis = [
+    "redis>=4.2"
 ]
 
 extra = [
@@ -93,6 +101,9 @@ line-length = 160
 [tool.pytest.ini_options]
 addopts = "--ignore=tests/integration/app_widget.py  --ignore=tests/unit/solara_test_apps"
 timeout = 180
+# auto: run every async def test via pytest-asyncio, so the pytest.mark.asyncio marks are
+# optional (pytest-tornasync used to pick them up implicitly before we migrated to pytest-asyncio)
+asyncio_mode = "auto"
 filterwarnings = [
     'ignore:.*pyzmq now works with default tornado and asyncio eventloops.*:DeprecationWarning',
 ]

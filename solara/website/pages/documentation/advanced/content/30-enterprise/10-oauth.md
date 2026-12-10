@@ -50,7 +50,7 @@ def Page():
     else:
         userinfo = auth.user.value['userinfo']
         if 'name' in userinfo:
-            solara.Markdown(f"### Welcome {userinfo['name']}")
+            solara.Markdown(f"### Welcome {userinfo['name']}", unsafe_allow_html=False)
         # See above comment
         solara.Button("Logout", icon_name="mdi-logout", href=auth.get_logout_url("documentation/advanced/enterprise/oauth"))
 ```

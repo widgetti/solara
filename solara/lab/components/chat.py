@@ -5,6 +5,7 @@ from typing_extensions import Literal
 
 import solara
 from solara.components.input import use_change
+from solara.util import IPYVUETIFY_V3
 
 
 @solara.component
@@ -82,18 +83,32 @@ def ChatInput(
                 send_callback(message)
                 set_message("")
 
-        message_input = solara.v.TextField(
-            label="Type a message...",
-            v_model=message,
-            on_v_model=set_message,
-            rounded=True,
-            filled=True,
-            hide_details=True,
-            autofocus=autofocus,
-            style_="flex-grow: 1;" + input_text_style_flat,
-            disabled=disabled or disabled_input,
-            class_=" ".join(input_text_classes),
-        )
+        if IPYVUETIFY_V3:
+            message_input = solara.v.TextField(
+                label="Type a message...",
+                v_model=message,
+                on_v_model=set_message,
+                rounded=True,
+                variant="filled",
+                hide_details=True,
+                autofocus=autofocus,
+                style_="flex-grow: 1;" + input_text_style_flat,
+                disabled=disabled or disabled_input,
+                class_=" ".join(input_text_classes),
+            )
+        else:
+            message_input = solara.v.TextField(
+                label="Type a message...",
+                v_model=message,
+                on_v_model=set_message,
+                rounded=True,
+                filled=True,
+                hide_details=True,
+                autofocus=autofocus,
+                style_="flex-grow: 1;" + input_text_style_flat,
+                disabled=disabled or disabled_input,
+                class_=" ".join(input_text_classes),
+            )
 
         use_change(message_input, send, update_events=["keyup.enter"])
 
@@ -118,6 +133,11 @@ def ChatMessage(
     """
     The ChatMessage component renders a message. Messages with `user=True` are rendered on the right side of the screen,
     all others on the left.
+
+    ## Security
+
+    String entries in `children` are rendered with `solara.Markdown`, which sanitizes raw HTML and dangerous URL schemes by default (`unsafe_allow_html=False`).
+    When rendering user or language model messages with custom child components, keep `unsafe_allow_html=False` on `solara.Markdown` or use `solara.Text`.
 
     # Arguments
 
@@ -152,7 +172,7 @@ def ChatMessage(
             with solara.v.Avatar(color=avatar_background_color if avatar_background_color is not None else color):
                 if avatar is None and name is not None:
                     initials = "".join([word[:1] for word in name.split(" ")])
-                    solara.HTML(tag="span", unsafe_innerHTML=initials, classes=["headline"])
+                    solara.Text(initials, classes=["headline"])
                 elif isinstance(avatar, solara.Element):
                     solara.display(avatar)
                 elif isinstance(avatar, str) and avatar.startswith("mdi-"):

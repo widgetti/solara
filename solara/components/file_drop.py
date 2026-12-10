@@ -21,7 +21,7 @@ class FileInfo(TypedDict):
 
 class FileDropZone(FileInput):
     # override to narrow traitlet of FileInput
-    template = traitlets.Instance(Template).tag(sync=True, **widget_serialization)
+    template = traitlets.Instance(Template).tag(sync=True, **widget_serialization)  # type: ignore[assignment]
     template_file = (__file__, "file_drop.vue")
     items = traitlets.List(default_value=cast(List[Any], [])).tag(sync=True)
     label = traitlets.Unicode().tag(sync=True)
@@ -32,7 +32,7 @@ class FileDropZone(FileInput):
 def _FileDrop(
     label="Drop file(s) here",
     on_total_progress: Optional[Callable[[float], None]] = None,
-    on_file: Optional[Callable[[Union[FileInfo, List[FileInfo]]], None]] = None,
+    on_file: Union[None, Callable[[FileInfo], None], Callable[[List[FileInfo]], None]] = None,
     lazy: bool = True,
     multiple: bool = False,
 ):
@@ -69,10 +69,11 @@ def _FileDrop(
                     wired_files[i]["data"] = wired_files[i]["file_obj"].read()
                 else:
                     wired_files[i]["data"] = None
+            # multiple selects which of the two callback types on_file has
             if multiple:
-                on_file(wired_files)
+                cast(Callable[[List[FileInfo]], None], on_file)(wired_files)
             else:
-                on_file(wired_files[0])
+                cast(Callable[[FileInfo], None], on_file)(wired_files[0])
 
     result: solara.Result = hooks.use_thread(handle_file, [wired_files])
     if result.error:

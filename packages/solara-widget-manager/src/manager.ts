@@ -56,6 +56,20 @@ const WIDGET_MIMETYPE = 'application/vnd.jupyter.widget-view+json';
  */
 export const CONTROL_COMM_TIMEOUT = 500;
 
+// pagehide disposes the kernel, and with it every comm, but the page can still run handlers before
+// it goes away, such as the blur of a focused input. Their sends have nowhere to go: drop them
+// instead of throwing "Cannot send".
+const commSend = base.shims.services.Comm.prototype.send;
+base.shims.services.Comm.prototype.send = function (
+  this: base.shims.services.Comm,
+  ...args: Parameters<typeof commSend>
+): string {
+  if (this.jsServicesComm.isDisposed) {
+    return '';
+  }
+  return commSend.apply(this, args);
+};
+
 /**
  * A custom widget manager to render widgets with Voila
  */
@@ -147,6 +161,30 @@ export class WidgetManager extends JupyterLabManager {
   async fetchAll() {
     // fetch all widgets
     await this._loadFromKernel();
+  }
+
+  /**
+   * Dispose all widget models WITHOUT sending comm_close messages.
+   *
+   * Used on solara's soft-remount after a reconnect lands on a fresh kernel:
+   * the old comms belong to a kernel that no longer exists, so closing them
+   * over the wire is one wasted message per widget (answered server-side by a
+   * benign "No such comm" warning). model.close(true) (comm_closed=true) means
+   * "the other side already closed", so the model tears down locally only.
+   *
+   * Mirrors @jupyter-widgets/base's own clear_state(), but with close(true).
+   */
+  async clearStateLocal(): Promise<void> {
+    // _models is private in @jupyter-widgets/base's ManagerBase, hence the cast.
+    const models: { [id: string]: any } = await base.resolvePromisesDict((this as any)._models);
+    Object.keys(models).forEach((id) => {
+      try {
+        models[id].close(true);
+      } catch (e) {
+        console.warn('solara clearStateLocal: model.close(true) failed', e);
+      }
+    });
+    (this as any)._models = Object.create(null);
   }
 
   async run(appName: string, args: any) {

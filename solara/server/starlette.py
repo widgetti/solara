@@ -1,23 +1,33 @@
 import asyncio
+import concurrent.futures
+import copy
+from contextlib import asynccontextmanager
+import functools
+import hashlib
+import re
+import hmac
 import json
 import logging
 import math
 import os
+import secrets
 from pathlib import Path
 import sys
 import threading
+import time
 import typing
-from typing import Any, Dict, List, Optional, Set, Union, cast
+from typing import Any, Dict, List, Optional, Set, Tuple, Union, cast
 from uuid import uuid4
 import warnings
 
 import anyio
+import anyio.from_thread
+import anyio.to_thread
 import starlette.websockets
 import uvicorn.server
-import websockets.legacy.http
 import websockets.exceptions
 
-from solara.server.utils import path_is_child_of
+from solara.server.utils import path_is_child_of, redact_id
 
 try:
     import solara_enterprise
@@ -40,23 +50,26 @@ else:
     has_auth_support = False
 
 from starlette.applications import Starlette
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import HTTPConnection, Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route, WebSocketRoute
+from urllib.parse import parse_qs
+
 from starlette.staticfiles import StaticFiles
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 import solara
 import solara.settings
 from solara.server.threaded import ServerBase
 
 from . import app as appmod
-from . import kernel_context, server, settings, telemetry, websocket
-from .cdn_helper import cdn_url_path, get_path
+from . import compress, kernel_context, server, settings, telemetry, vue_templates, websocket, websocket_origin
+from .cdn_helper import cdn_url_path, get_content_type, get_path, get_security_headers
 
 os.environ["SERVER_SOFTWARE"] = "solara/" + str(solara.__version__)
 limiter: Optional[anyio.CapacityLimiter] = None
@@ -87,11 +100,26 @@ prefix = ""
 # Since starlette seems to accept really large values for http, lets do the same for websockets
 # An arbitrarily large value we settled on for now is 32kb
 # If we don't do this, users with many cookies will fail to get a websocket connection.
+with warnings.catch_warnings():
+    # websockets 14 deprecates the legacy module (17 warns on import), but uvicorn can still use it
+    warnings.simplefilter("ignore", DeprecationWarning)
+    import websockets.legacy.http
 ws_major_version = int(websockets.__version__.split(".")[0])
 if ws_major_version >= 13:
     websockets.legacy.http.MAX_LINE_LENGTH = int(os.environ.get("WEBSOCKETS_MAX_LINE_LENGTH", str(1024 * 32)))  # type: ignore
 else:
     websockets.legacy.http.MAX_LINE = 1024 * 32  # type: ignore
+# Since uvicorn 0.54, its default websocket implementation lets the sans-I/O code of websockets parse
+# the handshake, and that code has its own copy of the limit.
+try:
+    import websockets.http11
+except ImportError:  # very old websockets has no websockets.http11
+    pass
+else:
+    if ws_major_version >= 13:
+        websockets.http11.MAX_LINE_LENGTH = websockets.legacy.http.MAX_LINE_LENGTH  # type: ignore
+    else:
+        websockets.http11.MAX_LINE = 1024 * 32  # type: ignore
 
 
 class WebsocketDebugInfo:
@@ -102,12 +130,34 @@ class WebsocketDebugInfo:
     closed = 0
 
 
+_DISCONNECTED = object()
+
+
+async def _disconnect_as_value(func, *args):
+    # An exception raised here would cross the thread inside the portal's Future. anyio's call frame
+    # holds that Future and the Future holds the exception, so the exception references itself through
+    # its traceback. The caller's thread re-raises that same object, which adds the whole calling stack
+    # to it: a kernel close sends comm-close messages to a websocket that is gone, so the render context
+    # and the kernel context stayed alive until the cycle gc ran, for every closed page.
+    try:
+        await func(*args)
+    except websocket.WebSocketDisconnect:
+        return _DISCONNECTED
+
+
 class WebsocketWrapper(websocket.WebsocketWrapper):
     ws: starlette.websockets.WebSocket
 
     def __init__(self, ws: starlette.websockets.WebSocket, portal: Optional[anyio.from_thread.BlockingPortal]) -> None:
         self.ws = ws
         self.portal = portal
+        self.sync_writer = None
+        if settings.server.sync_ws_write:
+            from . import sync_ws_write
+
+            # frames are written synchronously from the sending thread; falls
+            # back to the default path (None) when unsupported, see the module
+            self.sync_writer = sync_ws_write.SyncFrameWriter.try_create(ws)
         self.to_send: List[Union[str, bytes]] = []
         # following https://docs.python.org/3/library/asyncio-task.html#asyncio.create_task
         # we store a strong reference
@@ -171,9 +221,33 @@ class WebsocketWrapper(websocket.WebsocketWrapper):
         if self.portal is None:
             asyncio.ensure_future(_close_exc())
         else:
-            self.portal.call(_close_exc)
+            self._portal_call(_close_exc)
+
+    def _portal_call(self, func, *args):
+        assert self.portal is not None
+        try:
+            if self.portal.call(_disconnect_as_value, func, *args) is _DISCONNECTED:
+                raise websocket.WebSocketDisconnect()
+        except RuntimeError as e:
+            # The websocket handler stops the portal when it exits. Another thread (e.g. the
+            # close beacon shutting down the kernel) can still hold this websocket from a copy of
+            # the kernel's websocket set, so treat a stopped portal as a closed websocket.
+            # The second message is for a portal that stops between anyio's running check and
+            # the start of the task.
+            if "portal is not running" in repr(e) or "no new tasks can be started" in repr(e):
+                raise websocket.WebSocketDisconnect() from e
+            raise
+        except concurrent.futures.CancelledError as e:
+            # the portal cancelled the call because the websocket handler is stopping
+            raise websocket.WebSocketDisconnect() from e
 
     def send_text(self, data: str) -> None:
+        if self.sync_writer is not None:
+            try:
+                self.sync_writer.send_text(data)
+            except OSError as e:
+                raise websocket.WebSocketDisconnect() from e
+            return
         if self.portal is None:
             task = self.event_loop.create_task(self._send_text_exc(data))
             self.tasks.add(task)
@@ -194,9 +268,15 @@ await to_thread.run_sync(my_update)
                     self.tasks.add(task)
                     task.add_done_callback(self.tasks.discard)
                 else:
-                    self.portal.call(self._send_text_exc, data)
+                    self._portal_call(self._send_text_exc, data)
 
     def send_bytes(self, data: bytes) -> None:
+        if self.sync_writer is not None:
+            try:
+                self.sync_writer.send_bytes(data)
+            except OSError as e:
+                raise websocket.WebSocketDisconnect() from e
+            return
         if self.portal is None:
             task = self.event_loop.create_task(self._send_bytes_exc(data))
             self.tasks.add(task)
@@ -216,8 +296,8 @@ await to_thread.run_sync(my_update)
                     task = self.event_loop.create_task(self._send_bytes_exc(data))
                     self.tasks.add(task)
                     task.add_done_callback(self.tasks.discard)
-
-                self.portal.call(self._send_bytes_exc, data)
+                else:
+                    self._portal_call(self._send_bytes_exc, data)
 
     async def receive(self):
         if self.portal is None:
@@ -298,7 +378,29 @@ async def kernel_connection(ws: starlette.websockets.WebSocket):
 
 
 async def _kernel_connection(ws: starlette.websockets.WebSocket):
-    session_id = ws.cookies.get(server.COOKIE_KEY_SESSION_ID)
+    # first, before auth and accept: only the app's own pages may open the kernel websocket
+    origin = ws.headers.get("origin")
+    host = ws.headers.get("host")
+    forwarded_proto = ws.headers.get("x-forwarded-proto")
+    forwarded_host = ws.headers.get("x-forwarded-host")
+    forwarded_port = ws.headers.get("x-forwarded-port")
+    if not websocket_origin.check_origin(
+        origin,
+        host,
+        scheme=ws.scope.get("scheme"),
+        forwarded_proto=forwarded_proto,
+        forwarded_host=forwarded_host,
+        forwarded_port=forwarded_port,
+    ):
+        websocket_origin.log_refusal(logger, origin, host, forwarded_host)
+        with WebsocketDebugInfo.lock:
+            # count it as opened, so the close in kernel_connection leaves the counters balanced
+            WebsocketDebugInfo.connecting -= 1
+            WebsocketDebugInfo.open += 1
+        # closing before accept makes uvicorn answer the handshake with HTTP 403
+        await ws.close(code=websocket_origin.CLOSE_CODE_POLICY_VIOLATION)
+        return
+    session_id = server.get_session_id_cookie(ws.cookies)
 
     if settings.oauth.private and not has_auth_support:
         raise RuntimeError("SOLARA_OAUTH_PRIVATE requires solara-enterprise")
@@ -325,11 +427,35 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
         logger.error("no kernel_id")
         await ws.close()
         return
-    logger.info("Solara kernel requested for session_id=%s kernel_id=%s", session_id, kernel_id)
+    # redact both: raw session_id (the cookie) + kernel_id together are a state-theft credential
+    # once persistence is on (design §5.6). redact_id is stable so log lines still correlate.
+    logger.info("Solara kernel requested for session=%s kernel=%s", redact_id(session_id), redact_id(kernel_id))
     await ws.accept()
     with WebsocketDebugInfo.lock:
         WebsocketDebugInfo.connecting -= 1
         WebsocketDebugInfo.open += 1
+
+    ws_root_path, varies_by_script_name = _resolve_request_root_path(ws.scope, ws.headers)
+    sess_base_url = ""
+    if varies_by_script_name and not ws_root_path:
+        sess_root_path, sess_base_url = server.get_session_request_urls(session_id)
+        if sess_root_path is not None:
+            ws_root_path = sess_root_path
+    if settings.main.base_url:
+        ws_base_url = settings.main.base_url
+        if not ws_base_url.endswith("/"):
+            ws_base_url += "/"
+    elif sess_base_url:
+        ws_base_url = sess_base_url
+    else:
+        ws_scheme = ws.scope.get("scheme", "ws")
+        ws_forwarded_proto = (ws.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+        http_scheme = "https" if (ws_scheme in ("wss", "https") or ws_forwarded_proto in ("https", "wss")) else "http"
+        ws_host = ws.headers.get("host")
+        if not ws_host and ws.scope.get("server"):
+            server_host, server_port = ws.scope["server"]
+            ws_host = f"{server_host}:{server_port}" if server_port else server_host
+        ws_base_url = f"{http_scheme}://{ws_host}{ws_root_path.rstrip('/')}/" if ws_host else ""
 
     async def run(ws_wrapper: WebsocketWrapper):
         if kernel_context.async_context_id is not None:
@@ -343,7 +469,17 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
                 headers_dict[k] = [v]
             else:
                 headers_dict[k].append(v)
-        await server.app_loop(ws_wrapper, ws.cookies, headers_dict, session_id, kernel_id, page_id, user)
+        await server.app_loop(
+            ws_wrapper,
+            ws.cookies,
+            headers_dict,
+            session_id,
+            kernel_id,
+            page_id,
+            user,
+            root_path=ws_root_path,
+            base_url=ws_base_url,
+        )
 
     def websocket_thread_runner(ws_wrapper: WebsocketWrapper, portal: anyio.from_thread.BlockingPortal):
         async def run_wrapper():
@@ -359,6 +495,8 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
         # sometimes throws: RuntimeError: Already running asyncio in this thread
         anyio.run(run_wrapper)  # type: ignore
 
+    # set when the session id does not match the kernel's, so the client stops reconnecting
+    close_code: Optional[int] = None
     # this portal allows us to sync call the websocket calls from this current event loop we are in
     # each websocket however, is handled from a separate thread
     try:
@@ -366,10 +504,18 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
             async with anyio.from_thread.BlockingPortal() as portal:
                 ws_wrapper = WebsocketWrapper(ws, portal)
                 thread_return = anyio.to_thread.run_sync(websocket_thread_runner, ws_wrapper, portal, limiter=limiter)  # type: ignore
-                await thread_return
+                # catch it here: at the portal exit anyio wraps it in an ExceptionGroup.
+                # Await nothing else in this block, the thread has cancelled the portal.
+                try:
+                    await thread_return
+                except kernel_context.SessionIdMismatchError:
+                    close_code = kernel_context.SESSION_LOST_CLOSE_CODE
         else:
             ws_wrapper = WebsocketWrapper(ws, None)
-            await run(ws_wrapper)
+            try:
+                await run(ws_wrapper)
+            except kernel_context.SessionIdMismatchError:
+                close_code = kernel_context.SESSION_LOST_CLOSE_CODE
     finally:
         if settings.main.experimental_performance:
             try:
@@ -377,7 +523,11 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
             except:  # noqa
                 logger.exception("error cancelling websocket task")
         try:
-            await ws.close()
+            if close_code is not None:
+                await ws.close(code=close_code, reason="session id mismatch")
+                logger.info("closed websocket for kernel=%s with session lost code %d", redact_id(kernel_id), close_code)
+            else:
+                await ws.close()
         except:  # noqa
             pass
 
@@ -387,9 +537,151 @@ def close(request: Request):
     page_id = request.query_params["session_id"]
     context = kernel_context.contexts.get(kernel_id, None)
     if context is not None:
-        context.page_close(page_id)
+        # ADDITIVE: only tighten this route when a state backend is configured. Without persistence
+        # a tab-close deletes no durable state, so the original (unauthenticated) behavior is kept -
+        # this route is byte-for-byte unchanged for deployments that do not opt into persistence.
+        import solara.state as _solara_state
+
+        if _solara_state.get_backend() is None:
+            context.page_close(page_id)
+        else:
+            # With persistence on, page_close() fenced-DELETEs the persisted state (§5.4), so it must
+            # not be an unauthenticated primitive: an attacker who learns a kernel_id + page_id could
+            # otherwise erase another session's saved state. A real same-origin unload beacon carries
+            # the session cookie; verify it (as the evict route does). On a missing/mismatched cookie,
+            # skip the close - the kernel just culls later.
+            session_id = server.get_session_id_cookie(request.cookies)
+            if session_id and session_id == context.session_id:
+                context.page_close(page_id)
+            else:
+                logger.warning("refused close for kernel %s: session cookie missing or mismatched", redact_id(kernel_id))
     response = HTMLResponse(content="", status_code=200)
     return response
+
+
+def _eviction_enabled() -> bool:
+    # fail-closed (§6.4): only in an explicitly test-enabled, non-production deployment
+    return appmod.eviction_enabled()
+
+
+async def evict(request: Request):
+    """Dev/test-only kernel eviction over HTTP (§6.4).
+
+    ``solara.debug.simulateFailover()`` sends evict over the kernel websocket instead (the
+    ``solara.control`` comm in app.py) so it reaches the owning instance behind any load
+    balancer; this route only serves out-of-band tooling that holds the session cookie but no
+    websocket, and only works when it happens to hit the owning instance.
+
+    Removes a kernel context from this process so a subsequent reconnect exercises the REAL restore
+    path in a single process (with a shared/memory backend that flushes-and-leaves on close). Fails
+    closed: 404 when disabled or the kernel is unknown, 403 on a session-ownership mismatch (unlike
+    the unauthenticated close route, this verifies the requester's solara-session-id cookie).
+    """
+    kernel_id = request.path_params["kernel_id"]
+    if not _eviction_enabled():
+        return Response(status_code=404)
+    context = kernel_context.contexts.get(kernel_id, None)
+    if context is None:
+        return Response(status_code=404)
+    session_id = server.get_session_id_cookie(request.cookies)
+    if not session_id or session_id != context.session_id:
+        return Response(status_code=403)
+    if settings.kernel.threaded:
+        # close() waits for context.lock, and a kernel thread can hold that lock while its
+        # websocket send waits for this event loop, so close on a worker thread
+        await anyio.to_thread.run_sync(lambda: context.close(reason="evicted"))
+    else:
+        # without kernel threads no send waits for the loop, and closing a websocket needs it
+        context.close(reason="evicted")
+    return Response(status_code=200)
+
+
+async def vue_template(request: Request) -> Response:
+    if not settings.server.vue_templates_http:
+        return Response(status_code=404)
+    if settings.oauth.private and (not has_auth_support or not request.user.is_authenticated):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    filename = request.path_params["filename"]
+    version = request.query_params.get("v")
+    sig = request.query_params.get("sig")
+    if not vue_templates.verify_template_signature(filename, version, sig):
+        return Response(status_code=404)
+    accept_encoding = request.headers.get("accept-encoding", "")
+    if_none_match = request.headers.get("if-none-match")
+    prepared = vue_templates.prepare_cached_template_response(
+        filename,
+        accept_encoding,
+        if_none_match,
+        version=version,
+        sig=sig,
+        _verified=True,
+    )
+    if prepared is None:
+        prepared = await anyio.to_thread.run_sync(
+            functools.partial(
+                vue_templates.prepare_template_response,
+                filename,
+                accept_encoding,
+                if_none_match,
+                version=version,
+                sig=sig,
+                _verified=True,
+            )
+        )
+    if prepared is None:
+        return Response(status_code=404)
+    status, body, headers, pending = prepared
+    if status == 304:
+        return Response(status_code=304, headers=headers)
+    if pending is not None:
+        sha, raw, encoding = pending
+        body = await anyio.to_thread.run_sync(vue_templates.compress_and_cache, sha, raw, encoding)
+    assert body is not None
+    if request.method == "HEAD":
+        headers["Content-Length"] = str(len(body))
+        return Response(content=b"", status_code=200, headers=headers)
+    return Response(content=body, status_code=200, headers=headers)
+
+
+def _resolve_request_root_path(scope: Scope, headers: Headers) -> Tuple[str, bool]:
+    """Resolve root_path for a Starlette HTTP or WebSocket request.
+
+    Returns ``(root_path, varies_by_script_name)``. Never writes process-global
+    state; callers keep the resolved root_path scoped to the request or kernel
+    session.
+    """
+    configured_root_path = settings.main.root_path
+    if configured_root_path is not None:
+        return configured_root_path.rstrip("/"), False
+    root_path_asgi = scope.get("route_root_path", scope.get("root_path", ""))
+    if root_path_asgi:
+        # Explicit ASGI root_path (e.g. uvicorn --root-path or Starlette Mount) takes precedence over headers.
+        normalized_asgi = root_path_asgi.rstrip("/")
+        logger.debug("root_path from asgi: %s", normalized_asgi)
+        return normalized_asgi, False
+    header_name = None
+    script_name = headers.get("x-script-name")
+    if script_name:
+        header_name = "x-script-name"
+    else:
+        script_name = headers.get("script-name")
+        if script_name:
+            header_name = "script-name"
+    if script_name:
+        validated = server.validate_root_path(script_name)
+        if validated is not None:
+            logger.debug("using %s header as per-request root_path: %s", header_name, validated)
+            return validated, True
+        logger.warning("ignoring invalid %s header value %r", header_name, server.truncate_log_value(script_name))
+    return "", True
+
+
+def _resolve_request_base_url(request: Request, root_path: str) -> str:
+    if settings.main.base_url:
+        base_url = settings.main.base_url
+        return base_url if base_url.endswith("/") else base_url + "/"
+    normalized_root = root_path.rstrip("/")
+    return f"{request.url.scheme}://{request.url.netloc}{normalized_root}/"
 
 
 async def root(request: Request, fullpath: str = ""):
@@ -416,38 +708,18 @@ FORWARDED_ALLOW_IPS="*" # This can be a security risk, only use when you know wh
 """)
     if settings.oauth.private and not has_auth_support:
         raise RuntimeError("SOLARA_OAUTH_PRIVATE requires solara-enterprise")
-    root_path = settings.main.root_path or ""
-    if not settings.main.base_url:
-        # Note:
-        # starlette does not respect x-forwarded-host, and therefore
-        # base_url and expected_origin below could be different
-        # x-forwarded-host should only be considered if the same criteria in
-        # uvicorn's ProxyHeadersMiddleware accepts x-forwarded-proto
-        settings.main.base_url = str(request.base_url)
-    # if not explicltly set,
     configured_root_path = settings.main.root_path
     scope = request.scope
     root_path_asgi = scope.get("route_root_path", scope.get("root_path", ""))
-    if settings.main.root_path is None:
-        # use the default root path from the app, which seems to also include the path
-        # if we are mounted under a path
-        root_path = root_path_asgi
-        logger.debug("root_path: %s", root_path)
-        # or use the script-name header, for instance when running under a reverse proxy
-        script_name = request.headers.get("script-name")
-        if script_name:
-            logger.debug("override root_path using script-name header from %s to %s", root_path, script_name)
-            root_path = script_name
-        script_name = request.headers.get("x-script-name")
-        if script_name:
-            logger.debug("override root_path using x-script-name header from %s to %s", root_path, script_name)
-            root_path = script_name
-        settings.main.root_path = root_path
+    root_path, varies_by_script_name = _resolve_request_root_path(scope, request.headers)
+    # Never write request-derived base_url into process-global settings.main.base_url.
+    request_base_url = settings.main.base_url or str(request.base_url)
+    session_base_url = _resolve_request_base_url(request, root_path)
 
     # lets be flexible about the trailing slash
     # TODO: maybe we should be more strict about the trailing slash
-    naked_root_path = settings.main.root_path.rstrip("/")
-    naked_base_url = settings.main.base_url.rstrip("/")
+    naked_root_path = root_path.rstrip("/")
+    naked_base_url = request_base_url.rstrip("/")
     if not naked_base_url.endswith(naked_root_path):
         msg = f"""base url {naked_base_url!r} does not end with root path {naked_root_path!r}
 
@@ -456,10 +728,10 @@ This could be a configuration mismatch behind a reverse proxy and can cause issu
 See also https://solara.dev/documentation/getting_started/deploying/self-hosted
 """
         if "script-name" in request.headers:
-            msg += f"""It looks like the reverse proxy sets the script-name header to {request.headers["script-name"]!r}
+            msg += f"""It looks like the reverse proxy sets the script-name header to {server.truncate_log_value(request.headers["script-name"])!r}
 """
         if "x-script-name" in request.headers:
-            msg += f"""It looks like the reverse proxy sets the x-script-name header to {request.headers["x-script-name"]!r}
+            msg += f"""It looks like the reverse proxy sets the x-script-name header to {server.truncate_log_value(request.headers["x-script-name"])!r}
 """
         if configured_root_path:
             msg += f"""It looks like the root path was configured to {configured_root_path!r} in the settings
@@ -472,9 +744,9 @@ See also https://solara.dev/documentation/getting_started/deploying/self-hosted
         port = request.base_url.port
         ports = {"http": 80, "https": 443}
         expected_origin = f"{forwarded_proto}://{forwarded_host}"
-        if port and port != ports[forwarded_proto]:
+        if port and port != ports.get(forwarded_proto):
             expected_origin += f":{port}"
-        starlette_origin = settings.main.base_url
+        starlette_origin = request_base_url
         # strip off trailing / because we compare to the naked root path
         starlette_origin = starlette_origin.rstrip("/")
         if naked_root_path:
@@ -507,7 +779,11 @@ See also https://solara.dev/documentation/getting_started/deploying/self-hosted
         return await login(request)
 
     response = HTMLResponse(content=content)
-    session_id = request.cookies.get(server.COOKIE_KEY_SESSION_ID) or str(uuid4())
+    if varies_by_script_name:
+        response.headers.add_vary_header("Script-Name")
+        response.headers.add_vary_header("X-Script-Name")
+    session_id = server.get_session_id_cookie(request.cookies) or str(uuid4())
+    server.set_session_request_urls(session_id, root_path=root_path, base_url=session_base_url)
     samesite = "lax"
     secure = False
     httponly = settings.session.http_only
@@ -538,7 +814,25 @@ Also check out the following Solara documentation:
         secure=secure,  # type: ignore
         httponly=httponly,  # type: ignore
     )  # type: ignore
+    if request.scope["scheme"] != "https" and request.headers.get("x-forwarded-proto", "http") != "https" and request.base_url.hostname == "localhost":
+        response.set_cookie(
+            server.COOKIE_KEY_SESSION_ID_LAX,
+            value=session_id,
+            expires="Fri, 01 Jan 2038 00:00:00 GMT",
+            samesite="lax",
+            httponly=httponly,
+        )
     return response
+
+
+MAX_VERSIONED_FILE_SIZE = 32 * 1024 * 1024
+
+
+def immutable_cache_control() -> str:
+    # With SOLARA_OAUTH_PRIVATE the static files require a login, which a shared cache
+    # (a CDN in front of the server) would skip: only let the browser keep them then.
+    visibility = "private" if settings.oauth.private else "public"
+    return f"{visibility}, max-age=31536000, immutable"
 
 
 class StaticFilesOptionalAuth(StaticFiles):
@@ -549,6 +843,55 @@ class StaticFilesOptionalAuth(StaticFiles):
         if has_auth_support and settings.oauth.private and not conn.user.is_authenticated:
             raise HTTPException(status_code=401, detail="Unauthorized")
         await super().__call__(scope, receive, send)
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        # compressed once per file, instead of on every request by the GZip middleware
+        # (which sends the compressed response as it is, see SolaraGZipMiddleware)
+        return await compress.compress_file_response(response, scope)
+
+    def is_not_modified(self, response_headers: Headers, request_headers: Headers) -> bool:
+        # A compressed response has a weak ETag (see compress.py), and a browser sends it back as it
+        # got it. Starlette before 0.35 compares If-None-Match exactly, so we match that one weak
+        # tag here, without parsing a list; everything else is up to Starlette.
+        etag = response_headers.get("etag")
+        if_none_match = request_headers.get("if-none-match", "").strip()
+        if etag and if_none_match.startswith("W/") and if_none_match[2:] == etag:
+            return True
+        return super().is_not_modified(response_headers, request_headers)
+
+    def file_response(self, full_path, stat_result: os.stat_result, scope: Scope, status_code: int = 200) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        # a 304 carries the ETag and Vary of the 200, which get_response may compress
+        compress.update_not_modified(response, str(full_path), stat_result, scope)
+        # A url that carries the hash of the file's content (?v=..., see include_js,
+        # include_css and versioned_url in server.py) can never serve other content:
+        # a change to the file changes the url, so browsers and proxies may keep it
+        # forever. How the hash is checked depends on the mode (see file_content_hash):
+        # once per file in production, where files do not change on disk, and against
+        # the current file on every request in development, where they do.
+        version = self.url_version(scope)
+        if version:
+            if self.version_matches(version, Path(full_path), stat_result):
+                response.headers["Cache-Control"] = immutable_cache_control()
+            else:
+                # The file does not match the requested version: a page rendered before
+                # a deploy, or a server on the other version during a rolling deploy.
+                # No cache may keep this content under that url.
+                response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def url_version(self, scope: Scope) -> Optional[str]:
+        return parse_qs(scope.get("query_string", b"").decode()).get("v", [None])[0]
+
+    def version_matches(self, version: str, full_path: Path, stat_result: os.stat_result) -> bool:
+        # Hashing reads the whole file into memory, and any request can add ?v= to
+        # any url (a video in the public directory, say): skip large files.
+        if stat_result.st_size > MAX_VERSIONED_FILE_SIZE:
+            return False
+        digest = server.file_content_hash(full_path)
+        # include_js/include_css use the full md5, versioned_url the first 12 characters
+        return version in (digest, digest[:12])
 
 
 class StaticNbFiles(StaticFilesOptionalAuth):
@@ -574,6 +917,21 @@ class StaticNbFiles(StaticFilesOptionalAuth):
             except (FileNotFoundError, NotADirectoryError):
                 continue
         return "", None
+
+    def url_version(self, scope: Scope) -> Optional[str]:
+        # requirejs' urlArgs appends the bare extension hash (?<hash>), see solara.html.j2
+        return scope.get("query_string", b"").decode() or None
+
+    def version_matches(self, version: str, full_path: Path, stat_result: os.stat_result) -> bool:
+        # An extension's hash covers the folder it owns (see nbextension_hash). Compare
+        # with the hash of the extension that owns the served file; a file outside every
+        # hashed folder (another nbextensions directory, a symlink pointing elsewhere)
+        # is not covered by any hash. full_path is already resolved (see lookup_path).
+        for name in server.get_nbextension_names():
+            root = server.nbextension_root(name)
+            if root is not None and (full_path == root or root in full_path.parents):
+                return server.nbextension_hash(name) == version
+        return False
 
 
 class StaticPublic(StaticFilesOptionalAuth):
@@ -607,30 +965,295 @@ class StaticAssets(StaticFilesOptionalAuth):
         return cast(List[Union[str, "os.PathLike[str]"]], directories)
 
 
+class _PinnedFileResponse(FileResponse):
+    """FileResponse that opens the file descriptor before sending HTTP response headers.
+
+    Prevents a concurrent cache eviction between stat() and open() from causing a
+    truncated 200 response: if the file vanished before open(), FileNotFoundError is
+    raised before http.response.start so StaticCdn can retry cleanly.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        send_header_only = scope["type"] == "http" and scope["method"].upper() == "HEAD"
+        file = await anyio.open_file(self.path, mode="rb")
+        try:
+            stat_result = os.fstat(file.wrapped.fileno())
+            self.set_stat_headers(stat_result)
+            self.headers["content-length"] = str(stat_result.st_size)
+            request_headers = Headers(scope=scope)
+            http_range = request_headers.get("range")
+            http_if_range = request_headers.get("if-range")
+
+            if (
+                self.status_code == 200
+                and http_range is not None
+                and scope["type"] == "http"
+                and scope["method"].upper() in ("GET", "HEAD")
+                and hasattr(self, "_parse_range_header")
+                and hasattr(self, "_should_use_range")
+                and (http_if_range is None or self._should_use_range(http_if_range))
+            ):
+                try:
+                    ranges = self._parse_range_header(http_range, stat_result.st_size)
+                except Exception as exc:
+                    if hasattr(exc, "max_size"):
+                        err_resp = PlainTextResponse(status_code=416, headers={"Content-Range": f"bytes */{exc.max_size}"})
+                    else:
+                        err_resp = PlainTextResponse(getattr(exc, "content", "Invalid Range"), status_code=400)
+                    await err_resp(scope, receive, send)
+                    return
+
+                if len(ranges) == 1:
+                    start, end = ranges[0]
+                    headers = MutableHeaders(raw=list(self.raw_headers))
+                    headers["content-range"] = f"bytes {start}-{end - 1}/{stat_result.st_size}"
+                    headers["content-length"] = str(end - start)
+                    await send({"type": "http.response.start", "status": 206, "headers": headers.raw})
+                    if send_header_only:
+                        await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    else:
+                        await file.seek(start)
+                        remaining = end - start
+                        while remaining > 0:
+                            chunk = await file.read(min(self.chunk_size, remaining))
+                            if not chunk:
+                                break
+                            remaining -= len(chunk)
+                            await send({"type": "http.response.body", "body": chunk, "more_body": remaining > 0})
+                        if remaining > 0:
+                            await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    return
+                elif len(ranges) > 1:
+                    # Multi-range: compute total length without reading body bytes, and stream parts in chunks.
+                    content_type_val = Headers(raw=self.raw_headers).get("content-type", "application/octet-stream")
+                    boundary = secrets.token_hex(13)
+                    part_headers = [
+                        (f"--{boundary}\r\nContent-Type: {content_type_val}\r\nContent-Range: bytes {start}-{end - 1}/{stat_result.st_size}\r\n\r\n").encode(
+                            "latin-1"
+                        )
+                        for start, end in ranges
+                    ]
+                    closing = f"--{boundary}--\r\n".encode("latin-1")
+                    total_length = sum(len(hdr) + (end - start) + 2 for hdr, (start, end) in zip(part_headers, ranges)) + len(closing)
+                    headers = MutableHeaders(raw=list(self.raw_headers))
+                    headers["content-type"] = f"multipart/byteranges; boundary={boundary}"
+                    headers["content-length"] = str(total_length)
+                    await send({"type": "http.response.start", "status": 206, "headers": headers.raw})
+                    if send_header_only:
+                        await send({"type": "http.response.body", "body": b"", "more_body": False})
+                    else:
+                        for hdr, (start, end) in zip(part_headers, ranges):
+                            await send({"type": "http.response.body", "body": hdr, "more_body": True})
+                            await file.seek(start)
+                            remaining = end - start
+                            while remaining > 0:
+                                chunk = await file.read(min(self.chunk_size, remaining))
+                                if not chunk:
+                                    break
+                                remaining -= len(chunk)
+                                await send({"type": "http.response.body", "body": chunk, "more_body": True})
+                            await send({"type": "http.response.body", "body": b"\r\n", "more_body": True})
+                        await send({"type": "http.response.body", "body": closing, "more_body": False})
+                    return
+
+            await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+            if send_header_only:
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+            else:
+                more_body = True
+                while more_body:
+                    chunk = await file.read(self.chunk_size)
+                    more_body = len(chunk) == self.chunk_size
+                    await send({"type": "http.response.body", "body": chunk, "more_body": more_body})
+        finally:
+            with anyio.CancelScope(shield=True):
+                await file.aclose()
+        if self.background is not None:
+            await self.background()
+
+
 class StaticCdn(StaticFilesOptionalAuth):
+    def __init__(self, *args, check_dir: bool = False, **kwargs) -> None:
+        super().__init__(*args, check_dir=check_dir, **kwargs)
+
+    async def check_config(self) -> None:
+        # StaticCdn resolves files from both proxy_cache_dir and preinstalled_dir at request time,
+        # so proxy_cache_dir does not need to exist (e.g. local-only mode on a read-only filesystem).
+        return
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        response_started = False
+        req_content_type = get_content_type(self.get_path(scope)) if scope["type"] == "http" else None
+
+        async def guarded_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+                status = message.get("status", 500)
+                # Enforce security headers on every outgoing proxy response, including
+                # framework-generated 400/416 Range errors and 401/404/405 responses.
+                headers = MutableHeaders(raw=list(message.get("headers", [])))
+                ct = req_content_type if status in (200, 206, 304) else None
+                for name, value in get_security_headers(ct).items():
+                    headers[name] = value
+                message = {**message, "headers": headers.raw}
+            await send(message)
+
+        try:
+            try:
+                await super().__call__(scope, receive, guarded_send)
+            except FileNotFoundError:
+                # A concurrent eviction may unlink a cached file between lookup_path and open().
+                if response_started:
+                    raise
+                try:
+                    await super().__call__(scope, receive, guarded_send)
+                except FileNotFoundError:
+                    if response_started:
+                        raise
+                    raise HTTPException(status_code=404)
+        except HTTPException as exc:
+            if response_started:
+                raise
+            headers = {**(exc.headers or {}), **get_security_headers()}
+            response = PlainTextResponse(exc.detail or "", status_code=exc.status_code, headers=headers)
+            await response(scope, receive, guarded_send)
+
     def lookup_path(self, path: str) -> typing.Tuple[str, typing.Optional[os.stat_result]]:
         try:
             full_path = str(get_path(settings.assets.proxy_cache_dir, path))
+            return full_path, os.stat(full_path)
         except Exception:
             return "", None
-        return full_path, os.stat(full_path)
+
+    def file_response(self, full_path, stat_result: os.stat_result, scope: Scope, status_code: int = 200) -> Response:
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        content_type = get_content_type(self.get_path(scope))
+        if isinstance(response, FileResponse):
+            # Upgrade to _PinnedFileResponse so open() happens before headers are sent.
+            pinned = _PinnedFileResponse(full_path, status_code=response.status_code, stat_result=stat_result, media_type=content_type)
+            for k, v in response.headers.items():
+                if k.lower() != "content-type":
+                    pinned.headers[k] = v
+            response = pinned
+            response.headers["content-type"] = content_type
+        elif response.status_code != 304:
+            response.media_type = content_type
+            response.headers["content-type"] = content_type
+        for name, value in get_security_headers(content_type).items():
+            response.headers[name] = value
+        return response
+
+    # exact npm version in the path (e.g. @10.1.1/ or @2.3.6/): npm forbids
+    # republishing a version, so the content behind such a url can never change
+    _exact_version = re.compile(r"@\d+\.\d+\.\d+(?:[-+][\w.]+)?/")
+
+    async def get_response(self, path: str, scope):
+        try:
+            response = await super().get_response(path, scope)
+        except FileNotFoundError:
+            # Concurrent eviction between stat and compression read: resolve once more.
+            response = await super().get_response(path, scope)
+        # All urls solara itself puts through this proxy pin an exact version
+        # (@widgetti/solara-vuetify-app@10.1.1/..., requirejs@2.3.6/...), so a
+        # solara upgrade changes the url and busts the cache by construction.
+        # Without this header, browsers re-download multi-MB bundles on every
+        # cold visit (and behind proxies that add a Set-Cookie, e.g. Cloud Run
+        # session affinity, the response is even marked private).
+        # Semver-RANGE urls (user-constructed, e.g. pkg@^1/...) are resolved by
+        # the cdn at fetch time and can change content under the same url, so
+        # they are deliberately not marked immutable.
+        if response.status_code in (200, 304) and self._exact_version.search(path):
+            response.headers["Cache-Control"] = immutable_cache_control()
+        content_type = get_content_type(path) if response.status_code in (200, 304) else None
+        for name, value in get_security_headers(content_type).items():
+            response.headers[name] = value
+        return response
 
 
 def on_startup():
+    if settings.server.vue_templates_http:
+        vue_templates.warn_if_unsupported()
     appmod.ensure_apps_initialized()
+    # fail fast on a misconfigured state-persistence deployment (secrets/pickle gate; §5.6)
+    try:
+        import solara.state as solara_state
+
+        solara_state.validate_state_settings()
+    except Exception:
+        logger.exception("invalid state-persistence configuration")
+        raise
+    # the dev/test-only kernel-eviction route must never be live in production (§6.4, fail-closed)
+    if settings.state.test_eviction and settings.main.mode == "production":
+        logger.error("SOLARA_STATE_TEST_EVICTION is enabled but mode is 'production': the kernel-eviction route stays DISABLED. Never enable it in production.")
     # TODO: configure and set max number of threads
     # see https://github.com/encode/starlette/issues/1724
     telemetry.server_start()
 
 
+def _drain_state_workers(deadline_seconds: float = 5.0) -> None:
+    """One bounded, batched, parallel pass draining every kernel's flush worker (§5.3).
+
+    On SIGTERM uvicorn's lifespan teardown closes every context; doing N serial timeout-bounded
+    final flushes would blow any grace window under a correlated Redis brownout. So flush all
+    workers in parallel under one global deadline first; the subsequent per-context close loop
+    then finds persistence already drained and skips the I/O.
+    """
+    import solara.state as solara_state
+
+    if solara_state.get_backend() is None:
+        return
+    workers = [c.state_flush_worker for c in list(kernel_context.contexts.values()) if getattr(c, "state_flush_worker", None) is not None]
+    if not workers:
+        return
+    deadline = time.monotonic() + deadline_seconds
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=min(32, len(workers)), thread_name_prefix="solara-state-shutdown")
+
+    def _close_worker(worker):
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            worker.close(timeout=remaining)
+        except Exception:  # noqa
+            logger.exception("error draining state flush worker on shutdown")
+
+    try:
+        futures = [pool.submit(_close_worker, worker) for worker in workers]
+        for future in futures:
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                future.result(timeout=remaining)
+            except Exception:  # noqa - hard cap: never let shutdown hang
+                pass
+    finally:
+        # wait=False: do not block past the deadline on a hung worker (Python 3.8: no cancel_futures)
+        pool.shutdown(wait=False)
+
+
 def on_shutdown():
+    # bounded, batched final flush BEFORE the close loop, so the closes below skip backend I/O.
+    # TODO: uvicorn waits for websocket connections indefinitely by default, so this lifespan
+    # teardown may not run until Kubernetes SIGKILLs. Ship deployments with uvicorn's
+    # timeout_graceful_shutdown set (documented against terminationGracePeriodSeconds). It is not
+    # currently exposed as a solara CLI flag; pass it via a custom uvicorn Config / gunicorn worker.
+    try:
+        _drain_state_workers()
+    except Exception:  # noqa
+        logger.exception("error draining state workers on shutdown")
     # shutdown all kernels
     for context in list(kernel_context.contexts.values()):
         try:
-            context.close()
+            context.close(reason="server-shutdown")
         except:  # noqa
             logger.exception("error closing kernel on shutdown")
     telemetry.server_stop()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    """Lifespan context manager for Starlette (replaces on_startup/on_shutdown)."""
+    on_startup()
+    yield
+    on_shutdown()
 
 
 def readyz(request: Request):
@@ -643,6 +1266,50 @@ def _sanitize_for_json(value):
     if isinstance(value, (int, float)) and math.isinf(value):
         return None
     return value
+
+
+# Per-process salt for redacting persist key labels on /resourcez: stable across scrapes of THIS
+# process (a hot key correlates over time) but not reversible and not guessable. Deliberately not
+# the state secret - resourcez must not couple to the crypto module, and cross-instance label
+# correlation is not a goal (scrapers hit one instance at a time).
+_RESOURCEZ_LABEL_SALT = secrets.token_bytes(16)
+
+
+def _resourcez_full_detail_allowed(request: Request) -> bool:
+    """Whether this caller may see the identifier-bearing /resourcez breakdowns.
+
+    Non-production (dev on localhost): always. Production: only with a valid bearer token when
+    SOLARA_RESOURCEZ_TOKEN is configured; otherwise the caller gets aggregates + hashed labels.
+    A missing/wrong token degrades to the redacted view (never an error) so a misconfigured
+    scraper loses detail rather than breaking. /readyz is never gated (liveness probe).
+    """
+    if settings.main.mode != "production":
+        return True
+    token = settings.main.resourcez_token
+    if not token:
+        return False
+    header = request.headers.get("authorization", "")
+    scheme, _, presented = header.partition(" ")
+    if scheme.lower() != "bearer" or not presented:
+        return False
+    return hmac.compare_digest(presented, token)
+
+
+def _redact_sync_labels(state_stats: Dict[str, Any]) -> Dict[str, Any]:
+    """Replace persist key names in the sync_by_key table with a salted hash.
+
+    Persist keys can embed identifiers (the recommended pattern is ``key=f"user:{id}:..."``), so
+    the raw label is PII on an ops endpoint. The numbers (syncs/bytes) are kept - a runaway key is
+    still visible as a hot hash. Kernel ids are already truncated upstream and left as-is.
+    """
+    rows = state_stats.get("sync_by_key")
+    if not rows:
+        return state_stats
+    redacted = dict(state_stats)
+    redacted["sync_by_key"] = [
+        {**row, "key": "sha256:" + hashlib.sha256(_RESOURCEZ_LABEL_SALT + str(row.get("key", "")).encode("utf-8")).hexdigest()[:12]} for row in rows
+    ]
+    return redacted
 
 
 async def resourcez(request: Request):
@@ -682,6 +1349,21 @@ async def resourcez(request: Request):
         "borrowed_tokens": _sanitize_for_json(default_limiter.borrowed_tokens),
         "available_tokens": _sanitize_for_json(default_limiter.available_tokens),
     }
+    # state-persistence health (§7a): cheap, no backend I/O - "is the feature on right now?"
+    import solara.state as solara_state
+
+    # verbose widens the sync tables (top 10 -> top 100 keys/kernels by bytes)
+    state_stats = solara_state.stats().as_dict(verbose=verbose)
+    # The aggregate counters are safe to expose everywhere; only the per-key breakdown carries
+    # identifiers. In production without a bearer token, hash the key labels (keep the numbers).
+    if not _resourcez_full_detail_allowed(request):
+        state_stats = _redact_sync_labels(state_stats)
+    if solara_state.get_backend() is None:
+        data["state"] = {"status": "off", "circuit_breaker": "closed", **state_stats}
+    else:
+        breaker_state = solara_state.get_breaker().state
+        degraded = breaker_state != "closed" or state_stats.get("backend_last_error") is not None
+        data["state"] = {"status": "degraded" if degraded else "healthy", "circuit_breaker": breaker_state, **state_stats}
     if verbose:
         try:
             import psutil
@@ -725,8 +1407,41 @@ async def resourcez(request: Request):
     return Response(content=json_string, media_type="application/json")
 
 
+class SolaraGZipMiddleware(GZipMiddleware):
+    """GZipMiddleware that sends a response that already has a Content-Encoding as it is.
+
+    The static mounts compress each file once (see StaticFilesOptionalAuth.get_response), and older
+    starlette versions would gzip such a response again. Other responses, also static files that
+    compress.py leaves alone (an unlisted suffix, a large file), get gzip as before.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        app = self.app
+
+        async def app_skipping_encoded(scope: Scope, receive: Receive, gzip_send: Send) -> None:
+            target = gzip_send
+
+            async def app_send(message: Message) -> None:
+                nonlocal target
+                if message["type"] == "http.response.start" and "content-encoding" in Headers(raw=message["headers"]):
+                    target = send
+                await target(message)
+
+            await app(scope, receive, app_send)
+
+        # a copy per request, so the gzip responder of this request wraps our app
+        middleware = copy.copy(self)
+        middleware.app = app_skipping_encoded
+        await GZipMiddleware.__call__(middleware, scope, receive, send)
+
+
 middleware = [
-    Middleware(GZipMiddleware, minimum_size=1000),
+    # SOLARA_SERVER_HTTP_GZIP=false to disable, e.g. when a fronting proxy
+    # (nginx/caddy) does the compressing
+    *([Middleware(SolaraGZipMiddleware, minimum_size=1000)] if settings.server.http_gzip else []),
 ]
 
 if has_auth_support:
@@ -758,6 +1473,9 @@ routes = [
     Route("/", endpoint=root),
     Route("/{fullpath}", endpoint=root),
     Route("/_solara/api/close/{kernel_id}", endpoint=close, methods=["POST"]),
+    # dev/test-only, fail-closed (§6.4): the handler returns 404 unless explicitly enabled
+    Route("/_solara/api/evict/{kernel_id}", endpoint=evict, methods=["POST"]),
+    Route("/_solara/vue-template/{filename:path}", endpoint=vue_template, methods=["GET", "HEAD"]),
     # only enable when the proxy is turned on, otherwise if the directory does not exists we will get an exception
     *([Mount(f"/{cdn_url_path}", app=StaticCdn(directory=settings.assets.proxy_cache_dir))] if solara.settings.assets.proxy else []),
     Mount(f"{prefix}/static/public", app=StaticPublic()),
@@ -767,7 +1485,7 @@ routes = [
     Route("/{fullpath:path}", endpoint=root),
 ]
 
-app = Starlette(routes=routes, on_startup=[on_startup], on_shutdown=[on_shutdown], middleware=middleware)
+app = Starlette(routes=routes, lifespan=lifespan, middleware=middleware)
 
 # Uncomment the lines below to test solara mouted under a subpath
 # def myroot(request: Request):

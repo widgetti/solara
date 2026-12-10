@@ -1,4 +1,4 @@
-from typing import Callable, Dict, List, Union, cast
+from typing import Callable, Dict, List, cast
 
 import yaml
 import markdown
@@ -7,6 +7,7 @@ import pymdownx.superfences
 
 import solara
 from solara.components.markdown import formatter, _no_deep_copy_emojione
+from solara.util import IPYVUETIFY_V3
 
 
 # We want to separate metadata from the markdown files before rendering them, which solara.Markdown doesn't support
@@ -15,7 +16,7 @@ def MarkdownWithMetadata(content: str, unsafe_solara_execute=True):
     cleanups = solara.use_ref(cast(List[Callable[[], None]], []))
     if "---" in content:
         pre_content, raw_metadata, post_content = content.split("---")
-        metadata: Dict[str, Union[str, List[str]]] = yaml.safe_load(raw_metadata)
+        metadata: Dict[str, str] = yaml.safe_load(raw_metadata)
 
         if len(pre_content) == 0:
             content = post_content
@@ -90,10 +91,16 @@ def MarkdownWithMetadata(content: str, unsafe_solara_execute=True):
         style_="display: flex; flex-direction: row; justify-content: center; gap: 15px; max-width: 90%; margin: 0 auto;",
         attributes={"id": "markdown-to-navigate"},
     ):
-        solara.Markdown(content, unsafe_solara_execute=unsafe_solara_execute, style="flex-grow: 1; max-width: min(100%, 1024px);", md_parser=md_parser)
+        solara.Markdown(
+            content,
+            unsafe_solara_execute=unsafe_solara_execute,
+            unsafe_allow_html=True,
+            style="flex-grow: 1; max-width: min(100%, 1024px);",
+            md_parser=md_parser,
+        )
         MarkdownNavigation(id="markdown-to-navigate").key("markdown-nav" + str(hash(content)))
 
 
-@solara.component_vue("markdown_nav.vue")
+@solara.component_vue("markdown_nav_v3.vue" if IPYVUETIFY_V3 else "markdown_nav.vue")
 def MarkdownNavigation(id: str):
     pass

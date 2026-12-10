@@ -10,6 +10,7 @@ description: Solara is compatible with many different hosting solutions, such as
  * [Voila](#voila)
  * [Panel](#panel)
  * [Nginx](#nginx)
+ * [Allowed origins](#allowed-origins)
  * [Docker](#docker)
 
 
@@ -232,7 +233,7 @@ server {
             # the local solara server (could be using Starlette/uvicorn)
             proxy_pass http://localhost:8765/;
 
-            proxy_set_header Host $host;
+            proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto $scheme;
@@ -258,6 +259,13 @@ An alternative to using the `X-Script-Name` header with uvicorn, would be to pas
 $ SOLARA_APP=sol.py uvicorn --workers 1 --root-path /solara -b 0.0.0.0:8765 solara.server.starlette:app
 ```
 
+Prefer setting `SOLARA_ROOT_PATH` (or `--root-path` for uvicorn) when the subpath is fixed.
+Set `SOLARA_ROOT_PATH=""` when the app runs at the domain root so Solara ignores `Script-Name` and `X-Script-Name` headers.
+When `SOLARA_ROOT_PATH` and ASGI `root_path` are unset, Solara reads `X-Script-Name` or `Script-Name` per request and per session and never stores the value process-wide.
+Make sure your reverse proxy sends the header on the websocket request too, not only on the HTML request.
+Solara accepts only plain absolute paths that start with one `/` and ignores other values.
+Set `SOLARA_ROOT_PATH` if code running outside a request or kernel session needs the prefix.
+
 In the case of an [OAuth setup](https://solara.dev/documentation/advanced/enterprise/oauth) it is important to make sure that the `X-Forwarded-Proto` and `Host` headers are forwarded correctly.
 If you are running uvicorn (the default if you use `solara run ...`) you will need to configure uvicorn to trust these headers using e.g.:
 
@@ -268,6 +276,46 @@ export FORWARDED_ALLOW_IPS = "127.0.0.1"  # 127.0.0.1 is the default, replace th
 
 Make sure you replace the IP with the correct IP of the reverse proxy server (instead of `127.0.0.1`). If you are sure that only the reverse proxy can reach the solara server, you can consider
 setting `FORWARDED_ALLOW_IPS="*"`.
+
+## Allowed origins
+
+A browser page opens a websocket to the Solara server to talk to the kernel.
+The browser sends the origin of that page (for example `https://app.example.com`) in the `Origin` header.
+Solara only accepts the kernel websocket when this origin is the app's own origin.
+This makes sure that only the app's own pages can use the user's session.
+
+Solara compares the `Origin` header against the request's `Host` and `X-Forwarded-Host` headers (including `X-Forwarded-Port` when present).
+When the app is served over HTTPS (`wss`/`https`, `X-Forwarded-Proto: https`, or an `https://` `SOLARA_BASE_URL`), Solara refuses plain `http://` origins.
+An `https://` origin still passes on a plain `ws://` backend connection when TLS ends at your reverse proxy.
+When you set `SOLARA_BASE_URL`, Solara also accepts the origin of that URL.
+A client that sends no `Origin` header, such as a script that is not a browser, is accepted.
+
+Set `SOLARA_BASE_URL` or `SOLARA_ALLOWED_ORIGINS` (comma-separated list of extra origins) when:
+
+ * Your reverse proxy rewrites `Host` and does not send `X-Forwarded-Host`.
+ * For Nginx, the example above keeps the `Host` header and port (`proxy_set_header Host $http_host;`), so it needs no change.
+   If you use `proxy_set_header Host $host;` on a non-default port, send the public port that the browser uses in `X-Forwarded-Port`.
+   `$server_port` is wrong when Nginx listens on another port than the public one, such as behind a Docker port mapping or another proxy.
+   In that case, pass the browser's host with `proxy_set_header Host $http_host;`, or set `SOLARA_BASE_URL` or `SOLARA_ALLOWED_ORIGINS`.
+ * For Apache `ProxyPass`, either enable `ProxyPreserveHost On` or rely on Apache's default `X-Forwarded-Host` header (which Solara checks automatically).
+ * A page on another origin opens the app's websocket.
+
+```bash
+export SOLARA_ALLOWED_ORIGINS="https://app.example.com,https://dashboard.example.com"
+```
+
+An origin is `scheme://host[:port]`, without a path.
+
+The value `*` turns the check off, and the kernel websocket then accepts connections started by any website.
+Solara logs a warning when `*` is set.
+
+When Solara refuses a websocket, it logs a warning with the origin and the host.
+`solara run` shows these log lines only with `--log-level=warning`.
+The first refusal also prints a Python warning that names both settings, at any log level.
+The browser then shows a websocket error, and the app does not load.
+
+Embedding the app in an [iframe](/documentation/advanced/howto/embed) needs no change.
+The page inside the iframe comes from the Solara server, so its websocket has the app's own origin.
 
 ## HTTPS
 
@@ -303,3 +351,79 @@ For a complete example, you can take a look at:
   * [https://huggingface.co/spaces/solara-dev/template](https://huggingface.co/spaces/solara-dev/template)
   * [https://huggingface.co/spaces/giswqs/solara-template/tree/main](https://huggingface.co/spaces/giswqs/solara-template/tree/main)
   * [https://github.com/opengeos/solara-template](https://github.com/opengeos/solara-template)
+
+## HTTP compression and caching
+
+The Solara server compresses HTTP responses larger than 1KB. This matters
+in production: without compression, every cold page load downloads about 4x more
+bytes than needed.
+
+The server compresses each static file (the JavaScript and CSS bundles, also through
+the CDN proxy) only once per process, and keeps the result in a 64MB memory cache.
+It uses gzip by default. It uses brotli, which gives smaller files, when the browser
+accepts it and the `brotli` package is installed. Brotli is opt-in: install it with
+`pip install "solara[brotli]"` (or `pip install "solara-server[brotli]"`).
+These responses have `Vary: Accept-Encoding` and a weak `ETag` (`W/"..."`),
+because the compressed bytes differ from the file. Static files over 8MB, files
+with a suffix that `solara/server/compress.py` does not list (such as images), and
+all other responses get gzip on each request.
+
+Both entrypoints (`solara.server.starlette.app` and `solara.server.fastapi.app`)
+apply the same middleware stack, so this also holds when you embed Solara in your
+own Starlette or FastAPI application by mounting one of these apps.
+
+When a fronting proxy should do the compressing instead (nginx `gzip on`, Caddy
+`encode zstd gzip` — often faster, and zstd compresses better), turn the built-in
+compression off:
+
+```bash
+SOLARA_SERVER_HTTP_GZIP=false solara run sol.py --production
+```
+
+### Asset proxy in production
+
+By default, Solara proxies npm assets under `/_solara/cdn/` and caches fetched files on disk up to `SOLARA_ASSETS_PROXY_CACHE_MAX_SIZE` (default `256MB`) with a per-file limit of `SOLARA_ASSETS_PROXY_CACHE_MAX_FILE_SIZE` (default `50MB`).
+Because any visitor can request npm paths through the proxy, choose one of these two setups for production:
+
+1. **Preinstalled local-only proxy (recommended):** Install `solara[assets]` and set `SOLARA_ASSETS_PROXY_LOCAL_ONLY=true`.
+   ```bash
+   pip install "solara[assets]"
+   SOLARA_ASSETS_PROXY_LOCAL_ONLY=true solara run sol.py --production
+   ```
+   The browser loads assets from your server's own origin without contacting jsDelivr.
+   The server serves only preinstalled `solara[assets]` files and files already in `proxy_cache_dir`, never fetches from the internet, and returns HTTP 404 for any missing path.
+   If your app uses third-party widget assets that are not included in `solara[assets]`, populate `proxy_cache_dir` first (for example by running the app once with local-only mode off and copying that cache directory into your deployment) so those assets do not return 404.
+   This also works when `proxy_cache_dir` is on a read-only filesystem.
+2. **Disable the proxy:** Set `SOLARA_ASSETS_PROXY=false`.
+   ```bash
+   SOLARA_ASSETS_PROXY=false solara run sol.py --production
+   ```
+   The server does not mount `/_solara/cdn/` and does not serve files from `solara[assets]`.
+   The browser loads all CDN assets directly from `SOLARA_ASSETS_CDN` (jsDelivr by default), so users must be able to reach that CDN directly.
+
+### Asset caching
+
+Assets served under `/_solara/cdn/` (the CDN proxy, on by default in production)
+are marked `Cache-Control: public, max-age=31536000, immutable` **when their path
+pins an exact package version**, e.g.
+`/_solara/cdn/@widgetti/solara-vuetify-app@10.1.1/dist/solara-vuetify-app8.min.js`.
+
+This is safe by construction:
+
+- npm forbids republishing a version, so the content behind an exact-version url
+  can never change at the origin.
+- every url Solara itself generates through the proxy pins an exact version, and
+  upgrading Solara changes that version — a new url, so browsers fetch the new
+  file. There is nothing to invalidate manually.
+- urls with a semver *range* (e.g. `pkg@^1/index.js`, only possible when
+  user code constructs such a url) are resolved by the CDN at fetch time and can
+  change content under the same url; those are deliberately **not** marked
+  immutable.
+
+If you point `SOLARA_ASSETS_CDN` at a custom origin, make sure it follows the same
+rule (an exact-version path always returns the same bytes); otherwise browsers may
+cache stale files for up to a year.
+
+Other asset routes have their own cache-busting and are unaffected:
+`/static/public` (content-hash `?v=` urls), and nbextensions (hash-versioned
+query arguments).

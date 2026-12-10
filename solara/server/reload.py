@@ -7,7 +7,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Type
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Type, Union
 
 import solara.server.settings as settings
 
@@ -49,13 +49,17 @@ if NO_WATCHDOG:
 
 else:
 
+    def _file_stat_key(path: str) -> Tuple[int, int, int]:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
     class WatcherWatchdog(FileSystemEventHandler):
         def __init__(self, files, on_change: Callable[[str], None]):
             self.on_change = on_change
             self.observers: List[Any] = []
             self.directories: Set[str] = set()
             self.files: List[str] = []
-            self.mtimes: Dict[str, float] = dict()
+            self.file_stats: Dict[str, Tuple[int, int, int]] = dict()
             for file in files:
                 self.add_file(file)
 
@@ -71,13 +75,16 @@ else:
             file = os.path.abspath(os.path.realpath(file))
             if file not in self.files:
                 logger.debug("Watching file %s", file)
-                if file in self.files:
-                    raise RuntimeError(f"{file} was already added")
-                self.files.append(file)
+                # record the stat signature (in _watch_file) *before* publishing into self.files: the
+                # watchdog dispatcher thread checks `in self.files` and then reads
+                # self.file_stats[path] — the old order could raise a KeyError there, which killed
+                # the dispatcher thread and silently stopped hot-reload (flaked on macOS CI,
+                # where FSEvents delivers events from around stream start)
                 self._watch_file(file)
+                self.files.append(file)
 
         def _watch_file(self, file):
-            self.mtimes[file] = os.path.getmtime(file)
+            self.file_stats[file] = _file_stat_key(file)
             directory = os.path.realpath(os.path.dirname(file))
             self.watch_directory(directory)
 
@@ -106,6 +113,11 @@ else:
                 if event.dest_path in self.files:
                     self._handle_possible_change(event.dest_path)
 
+        def on_created(self, event):
+            # Atomic saves (os.replace / rename) can report a created event for the destination
+            # path on macOS FSEvents and Windows.
+            self.on_modified(event)
+
         def on_modified(self, event):
             logger.debug("Modified event: %s", event)
             if not event.is_directory:
@@ -114,10 +126,24 @@ else:
                 else:
                     logger.debug("Ignore file modification: %s", event.src_path)
 
+        def on_attrib(self, event):
+            # watchdog >= 7 reports a timestamp-only change, such as `touch`, here and not in on_modified
+            self.on_modified(event)
+
         def _handle_possible_change(self, path: str):
-            mtime_new = os.path.getmtime(path)
-            changed = mtime_new > self.mtimes[path]
-            self.mtimes[path] = mtime_new
+            # we are on the watchdog dispatcher thread: an escaping exception kills that thread
+            # and hot-reload silently stops working, so never raise here
+            try:
+                stat_new = _file_stat_key(path)
+            except OSError:
+                logger.debug("Could not stat %s (deleted/replaced?)", path)
+                return
+            stat_old = self.file_stats.get(path)
+            # Compare (mtime_ns, size, ino) rather than float mtime alone: non-atomic saves
+            # (O_TRUNC then write) or atomic replaces within the same mtime tick change size or
+            # inode and must not be dropped, while duplicate events for the same state stay no-ops.
+            changed = stat_old is not None and stat_new != stat_old
+            self.file_stats[path] = stat_new
             if changed:
                 logger.debug("File modified: %s", path)
                 try:
@@ -127,7 +153,7 @@ else:
                     # and continue running (otherwise reload stops working)
                     logger.exception("Error while executing on change handler")
             else:
-                logger.debug("File reported modified, but mtime did not change: %s", path)
+                logger.debug("File reported modified, but stat did not change: %s", path)
 
     WatcherType = WatcherWatchdog  # type: ignore
 
@@ -142,6 +168,8 @@ class Reloader:
         self.requires_reload = False
         self.ignore_modules: Set[str] = set()
         self.reload_event_next = threading.Event()
+        # files registered with watch_file that handle their own changes, instead of a reload
+        self.file_handlers: Dict[str, Callable[[Path], None]] = {}
         # should be set at app.directory
         self.root_path: Optional[Path] = None
         # maybe we want this mode enabled in the future via configuration
@@ -161,11 +189,15 @@ class Reloader:
             self._first = False
 
     def _on_change(self, name):
-        # flag that we need to reload all modules next time
-        self.requires_reload = True
-        # and forward callback
-        if self.on_change:
-            self.on_change(name)
+        handler = self.file_handlers.get(_normalize(name))
+        if handler is not None:
+            handler(Path(name))
+        else:
+            # flag that we need to reload all modules next time
+            self.requires_reload = True
+            # and forward callback
+            if self.on_change:
+                self.on_change(name)
         # used for testing
         self.reload_event_next.set()
 
@@ -249,3 +281,28 @@ class Reloader:
 # there is only a reloader, and there should be only 1 app
 # that connect to the on_change
 reloader = Reloader()
+
+
+def _normalize(path) -> str:
+    return os.path.abspath(os.path.realpath(path))
+
+
+def watch_file(path: Union[str, Path], on_change: Optional[Callable[[Path], None]] = None) -> None:
+    """Watch a file that is not a Python module, for hot reload.
+
+    Use this for files your code reads at import time or render time, such as templates.
+    Without `on_change`, a change to the file reloads the app, like a change to a Python module.
+    With `on_change`, a change calls `on_change(path)` instead, and the app is not reloaded,
+    so the callback can update what is live (e.g. widgets that use the file).
+
+    The file must exist. A file has at most one `on_change`: a later call with `on_change`
+    replaces it, a call without `on_change` keeps it. It stays registered until the server stops.
+    `on_change` gets the resolved path, and runs on the file watcher thread without a kernel
+    context, so enter each context in `solara.server.kernel_context.contexts` to update widgets.
+    An exception raised by `on_change` is logged.
+    This only has effect when the Solara server runs in development mode.
+    """
+    key = _normalize(path)
+    reloader.watcher.add_file(key)
+    if on_change is not None:
+        reloader.file_handlers[key] = on_change

@@ -12,6 +12,9 @@ from solara.server import settings  # noqa
 
 @pytest.mark.skipif(not bool(os.environ.get("AUTH0_PASSWORD")), reason="AUTH0_PASSWORD not set")
 def test_oauth_from_app_auth0(page_session: playwright.sync_api.Page, solara_server, solara_app):
+    # the browser context is session-scoped: if a previous attempt failed after the Auth0 login,
+    # Auth0 would skip the username form, and solara could still have us logged in
+    page_session.context.clear_cookies()
     with solara_app("solara.website.pages"):
         settings.main.base_url = ""
         settings.oauth.client_id = settings.AUTH0_TEST_CLIENT_ID
@@ -53,6 +56,9 @@ def test_oauth_from_app_fief(page_session: playwright.sync_api.Page, solara_serv
 
 @pytest.mark.skipif(not bool(os.environ.get("AUTH0_PASSWORD")), reason="AUTH0_PASSWORD not set")
 def test_oauth_private(page_session: playwright.sync_api.Page, solara_server, solara_app):
+    # the browser context is session-scoped: if a retry of a previous oauth test aborted between
+    # login and logout, we would still be logged in and get 200 where we assert 401
+    page_session.context.clear_cookies()
     settings.oauth.private = True
     try:
         with solara_app("solara.website.pages"):
@@ -76,7 +82,14 @@ def test_oauth_private(page_session: playwright.sync_api.Page, solara_server, so
             response = page_session.goto(solara_server.base_url + "/static/public/beach.jpeg")
             assert response is not None
             assert str(response.status)[0] == "2"  # check 2xx
-            page_session.goto(get_logout_url("/documentation/components/advanced/style"))
+            # this thread has no kernel context, so get_logout_url has no request to take the
+            # base url from: give it the server's url, as SOLARA_BASE_URL would
+            settings.main.base_url = solara_server.base_url + "/"
+            try:
+                logout_url = get_logout_url("/documentation/components/advanced/style")
+            finally:
+                settings.main.base_url = ""
+            page_session.goto(logout_url)
             page_session.locator('css=input[name="username"]').fill(os.environ["AUTH0_USERNAME"])
             response = page_session.goto(solara_server.base_url + "/static/public/beach.jpeg?cache=off")
             assert response is not None

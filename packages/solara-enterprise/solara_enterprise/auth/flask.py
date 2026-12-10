@@ -48,12 +48,22 @@ def check_oauth():
         init()
 
 
+def _effective_base_url() -> str:
+    if settings.main.base_url:
+        base_url = settings.main.base_url
+        return base_url if base_url.endswith("/") else base_url + "/"
+    from solara.server import flask as solara_flask
+
+    root_path = solara_flask._resolve_flask_root_path()
+    return solara_flask._resolve_flask_base_url(root_path)
+
+
 def authorize():
     check_oauth()
     assert oauth is not None
     assert oauth.oauth1 is not None
 
-    org_url = session.pop("redirect_uri", settings.main.base_url + "/")
+    org_url = session.pop("redirect_uri", _effective_base_url())
 
     token = oauth.oauth1.authorize_access_token()
     # workaround: if token is set in the session in one piece, it is not saved, so we
@@ -91,7 +101,7 @@ def login(redirect_uri: Optional[str] = None):
         # where it detect we the OAuth.private=True setting, leading to a redirect
         session["redirect_uri"] = str(request.url)
     session["client_id"] = settings.oauth.client_id
-    callback_url = str(settings.main.base_url) + "_solara/auth/authorize"
+    callback_url = _effective_base_url() + "_solara/auth/authorize"
     result = oauth.oauth1.authorize_redirect(callback_url)
     return result
 
