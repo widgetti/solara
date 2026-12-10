@@ -609,7 +609,7 @@ display(v.Btn(children=['Warmup js/css/fonts', v.Icon(children=["mdi-check"])], 
         page_session.goto(base_url + f"/notebooks/notebook.ipynb?v={count}")
         page_session.locator(".prompt_container >> nth=0").wait_for()
         page_session.locator("text=Kernel starting, please wait...").wait_for(state="detached")
-        page_session.locator("Kernel Ready").wait_for(state="detached")
+        page_session.wait_for_function("() => window.Jupyter?.notebook?.kernel?.is_connected()")
         page_session.locator('css=[data-jupyter-action="jupyter-notebook:run-cell-and-select-next"]').click()
         if require_vuetify_warmup:
             page_session.locator(".solara-warmup-widget").wait_for()
