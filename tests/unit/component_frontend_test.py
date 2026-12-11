@@ -1,3 +1,4 @@
+import inspect
 import unittest.mock
 
 import pytest
@@ -96,3 +97,38 @@ def test_component_vue_esm_argument_validation():
     if not hasattr(ipyvue, "define_module"):
         with pytest.raises(RuntimeError, match="ES module support"):
             solara.component_vue(esm_module="my-components")
+
+
+@pytest.mark.parametrize("name", ["open", "keys", "send", "on_msg"])
+def test_component_vue_argument_name_of_widget_attribute(name):
+    # a trait with such a name replaces an attribute of the widget, e.g. `open` made the widget creation fail
+    # with TypeError: 'list' object is not callable
+    def ComponentVueTest(**kwargs):
+        pass
+
+    parameters = [inspect.Parameter(name, inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None)]
+    ComponentVueTest.__signature__ = inspect.Signature(parameters)  # type: ignore[attr-defined]
+
+    with pytest.raises(ValueError, match=f"Argument '{name}' of 'ComponentVueTest' .* rename it, e.g. to '{name}_'"):
+        solara._component_vue("component_vue_test.vue")(ComponentVueTest)
+
+
+def test_component_vue_argument_names_still_allowed():
+    mock = unittest.mock.Mock()
+
+    # focus is only a method of DOMWidget, and on_open_ is a callback, not a trait
+    @solara._component_vue("component_vue_test.vue")
+    def ComponentVueTest(open_, on_open_=None, focus=False):
+        pass
+
+    box, rc = solara.render(ComponentVueTest(open_=[1], on_open_=mock, focus=True), handle_error=False)
+    widget = box.children[0]
+    assert widget.open_ == [1]
+    assert widget.focus is True
+    widget.open_ = [1, 2]
+    mock.assert_called_once_with([1, 2])
+
+    # a close trait is supported by reacton
+    @solara._component_vue("component_vue_test.vue")
+    def ComponentVueTestClose(close=False):
+        pass
