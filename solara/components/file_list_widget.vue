@@ -30,7 +30,6 @@
         </v-list-item-content>
       </v-list-item>
     </v-list>
-    <div ref="tooltip" class="solara-file-list-tooltip" style="display: none"></div>
   </v-sheet>
 </template>
 
@@ -168,7 +167,7 @@ module.exports = {
       clearTimeout(this._tooltipTimer)
       if (!cut) return
       this._tooltipTimer = setTimeout(() => {
-        const tooltip = this.$refs.tooltip
+        const tooltip = this._tooltip
         const rect = element.getBoundingClientRect()
         tooltip.textContent = name
         tooltip.style.left = rect.left + 'px'
@@ -183,7 +182,7 @@ module.exports = {
     },
     hideTooltip() {
       clearTimeout(this._tooltipTimer)
-      if (this.$refs.tooltip) this.$refs.tooltip.style.display = 'none'
+      if (this._tooltip) this._tooltip.style.display = 'none'
     },
     isSelected(name) {
       if (this.use_selected_names) {
@@ -193,6 +192,12 @@ module.exports = {
     }
   },
   mounted() {
+    // The tooltip lives on document.body. Inside a parent with a transform or CSS containment,
+    // such as a dialog or a navigation drawer, a position: fixed tooltip moves and gets clipped.
+    this._tooltip = document.createElement('div')
+    this._tooltip.className = 'solara-file-list-tooltip'
+    this._tooltip.style.display = 'none'
+    document.body.appendChild(this._tooltip)
     const element = this.$refs.scrollpane.$el
     element.scrollTop = this.scroll_pos
 
@@ -223,6 +228,7 @@ module.exports = {
     this._resizeObserver.disconnect()
     cancelAnimationFrame(this._fitFrame)
     clearTimeout(this._tooltipTimer)
+    this._tooltip.remove()
   },
   watch: {
     selected_names(v) {
@@ -313,6 +319,7 @@ module.exports = {
   padding: 5px 16px;
   pointer-events: none;
   position: fixed;
-  z-index: 1000;
+  /* above Vuetify dialogs and menus */
+  z-index: 10000;
 }
 </style>
