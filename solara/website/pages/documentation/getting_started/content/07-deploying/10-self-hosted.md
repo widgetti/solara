@@ -256,7 +256,7 @@ server {
 An alternative to using the `X-Script-Name` header with uvicorn, would be to pass the `--root-path` flag, e.g.:
 
 ```
-$ SOLARA_APP=sol.py uvicorn --workers 1 --root-path /solara -b 0.0.0.0:8765 solara.server.starlette:app
+$ SOLARA_APP=sol.py uvicorn --workers 2 --root-path /solara --host 0.0.0.0 --port 8765 solara.server.starlette:app
 ```
 
 Prefer setting `SOLARA_ROOT_PATH` (or `--root-path` for uvicorn) when the subpath is fixed.
