@@ -277,6 +277,12 @@ export FORWARDED_ALLOW_IPS = "127.0.0.1"  # 127.0.0.1 is the default, replace th
 Make sure you replace the IP with the correct IP of the reverse proxy server (instead of `127.0.0.1`). If you are sure that only the reverse proxy can reach the solara server, you can consider
 setting `FORWARDED_ALLOW_IPS="*"`.
 
+### Check the deployment in a browser
+
+Open the URL your users will visit, including its path prefix, in a fresh browser profile. For a public staging deployment, a [separate browser desktop](https://cloudbrowser.tv/browser-in-browser) can run the same check from outside the host. In the counter example above, wait for `Clicked: 0`, click it once, and check that the label changes to `Clicked: 1`. This exercises a round trip to the kernel.
+
+The initial page can return HTTP 200 before the websocket connects. If the counter does not load or update, open the browser's Network panel and check whether the websocket connects at the expected public host and path.
+
 ## Allowed origins
 
 A browser page opens a websocket to the Solara server to talk to the kernel.
