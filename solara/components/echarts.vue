@@ -9,6 +9,8 @@ module.exports = {
       const echarts = (
         await this.import([`${this.getCdn()}/echarts@${version}/dist/echarts.js`])
       )[0];
+      // Vue may have removed the chart while ECharts was loading.
+      if (!this.$refs.echarts) return;
       this.echarts = echarts;
       this.create();
     })();
@@ -25,7 +27,6 @@ module.exports = {
   },
   beforeDestroy() {
     if (this.resizeObserver) {
-      this.resizeObserver.unobserve(this.$refs.echarts);
       this.resizeObserver.disconnect();
     }
   },
