@@ -1,5 +1,11 @@
 # Solara Changelog
 
+## Version 1.69.1
+
+- [FigureEcharts](https://github.com/widgetti/solara/pull/1346) skips initialization if you remove the chart while ECharts loads.
+  This prevents the browser error `Initialize failed: invalid dom.`
+- [FileBrowser](https://github.com/widgetti/solara/pull/1344) shows the full file name in a tooltip when you hover over a shortened name in JupyterLab or a dialog.
+
 ## Version 1.69.0
 
 - Feature: Opt-in lite frontend runtime (`SOLARA_SERVER_FRONTEND_RUNTIME=lite`) for ipywidgets 8 replaces the eager RequireJS and JupyterLab bundle with a smaller runtime that loads classic ipywidgets, KaTeX, and Vuetify on demand. Control Vuetify loading with `SOLARA_SERVER_VUETIFY_LOADING` (`eager`, `prefetch`, `lazy`, or `off`). [#1336](https://github.com/widgetti/solara/pull/1336)
