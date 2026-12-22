@@ -416,6 +416,43 @@ async function solaraInit(mountId, appName) {
         }
     }
 
+    // ipywidgets sends one state update per widget at a time: it buffers later changes until the
+    // kernel replies 'idle' on the update in flight. When a dropped connection loses that reply (or
+    // the update itself), the widget would never send its state again. So after a reconnect we reply
+    // 'idle' ourselves, which also makes the widget send its buffered changes.
+    // We do not repeat the lost update, since we cannot know if the server handled it: the state of
+    // the server wins (see fetchAll in RESUME). A template can watch for its value being reset, and
+    // set it again.
+    // Call this directly when connected, so that all updates that were sent are from a previous
+    // connection. The lite kernel connection has no futures, it does all of this itself.
+    function findLostUpdates() {
+        if (!kernel._futures || !kernel._pendingMessages) {
+            return [];
+        }
+        // updates made while disconnected are still queued: they are not lost and will get a reply
+        const queued = new Set(kernel._pendingMessages.map((msg) => msg.header.msg_id));
+        return Array.from(kernel._futures.values()).filter(({ msg }) =>
+            msg.header.msg_type === 'comm_msg' && msg.content.data?.method === 'update' && !queued.has(msg.header.msg_id) &&
+            kernel._comms?.get(msg.content.comm_id)?.targetName === 'jupyter.widget');
+    }
+
+    function releaseLostUpdates(futures) {
+        futures.forEach((future) => {
+            if (future.isDisposed) {
+                // a slow server did reply, on the new connection
+                return;
+            }
+            const { msg, onIOPub } = future;
+            // no reply should reach the widget after ours
+            future.dispose();
+            try {
+                onIOPub({ header: { msg_type: 'status' }, parent_header: msg.header, content: { execution_state: 'idle' } });
+            } catch (e) {
+                console.error('solara: error in the status callback of a widget update', e);
+            }
+        });
+    }
+
     // debug/test hooks on the solara JS global (§6.4): always-on, unstable-by-contract. Getters
     // return the CURRENT closure values because the socket is replaced on every reconnect and the
     // widget manager on every soft-remount, so captured references go stale by design.
@@ -743,6 +780,11 @@ async function solaraInit(mountId, appName) {
         if (s.connectionStatus == 'connected') {
             app.$data.wasConnected = true;
         }
+        const lostUpdates = s.connectionStatus == 'connected' ? findLostUpdates() : [];
+        if (skipReconnectedCheck) {
+            // no cycle will do it
+            releaseLostUpdates(lostUpdates);
+        }
         if (s.connectionStatus == 'connected' && !skipReconnectedCheck) {
             solara.debug.reconnectCount++;
             const generation = ++reconnectGeneration;
@@ -761,6 +803,15 @@ async function solaraInit(mountId, appName) {
                     // RESUME. Settle the indicator first: a previous rebuild may have completed
                     // its mount just as its socket dropped, leaving the overlay up.
                     app.$data.remounting = false;
+                    // not before the probe: slow handlers of the buffered changes would delay its reply
+                    if (lostUpdates.length) {
+                        releaseLostUpdates(lostUpdates);
+                        // fetchAll gives up after a few seconds, so wait till these handlers are done
+                        await kernel.requestKernelInfo();
+                        if (superseded()) {
+                            return;
+                        }
+                    }
                     await widgetManager.fetchAll();
                 } else if (reply.started) {
                     // REPAIR (falls back to a plain REMOUNT when the server predates containerId)

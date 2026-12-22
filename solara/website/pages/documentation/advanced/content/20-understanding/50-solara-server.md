@@ -25,6 +25,30 @@ Solara uses a WebSocket to transmit state and updates directly from the server t
 ## Virtual Kernels
 Normally when a browser page connects to a Solara server, a virtual kernel is created and is assigned a unique identifier termed a "Kernel ID." Should a WebSocket disconnection occur, Solara attempts to re-establish the connection, sending the Kernel ID during this process. If the server recognizes this ID (and the requested kernel hasn't expired) the Solara app resumes operations seamlessly.
 
+### Changes made around a disconnect
+After a reconnect, the browser shows the state of the server. If the connection is lost at the moment the browser sends a change, for instance the last typed character, that change may not arrive. The widget then goes back to the value the server has. Changes made while the connection is down are sent after the reconnect, if the server still has the virtual kernel.
+
+A Vue template that sets a value only once, for instance when it is mounted, can watch for this and set the value again:
+
+```vue
+<script>
+module.exports = {
+  mounted() {
+    this.shown = true;
+  },
+  watch: {
+    shown(value) {
+      if (!value) {
+        this.shown = true;
+      }
+    },
+  },
+};
+</script>
+```
+
+Only do this if the Python side never resets the value itself. Custom events (`event_...` callbacks) are not repeated either, and the template does not notice when one is lost.
+
 ### Virtual kernel lifecycle
 Closing a browser page will directly shut the virtual kernel down (if this page was the last known page to the Solara server). This ensures that active closing of pages will directly clean up any memory usage on the server side for this kernel.
 
