@@ -4,6 +4,7 @@ import socket
 import urllib.request
 import warnings
 from typing import FrozenSet, Optional
+from unittest.mock import patch
 
 import pytest
 import websockets
@@ -404,7 +405,8 @@ def test_starlette_scheme_downgrade_and_forwarded_host(starlette_client, monkeyp
     assert starlette_client.app_loop_calls == ["kernel-1", "kernel-1"]
 
 
-def test_flask_app_sees_origin(flask_server, monkeypatch):
+@pytest.mark.asyncio
+async def test_flask_allowed_origin_reaches_app(flask_server):
     port, _ = flask_server
     seen = []
 
@@ -412,16 +414,30 @@ def test_flask_app_sees_origin(flask_server, monkeypatch):
         seen.append({key.lower(): value for key, value in headers.items()}.get("origin"))
         ws_wrapper.close()
 
-    monkeypatch.setattr(solara.server.server, "app_loop", app_loop)
-    origin = f"http://127.0.0.1:{port}"
-
-    async def connect():
-        async with websockets.connect(f"ws://127.0.0.1:{port}{KERNEL_PATH}", origin=websockets.Origin(origin), close_timeout=2) as ws:
+    url = f"ws://127.0.0.1:{port}{KERNEL_PATH}"
+    with patch.object(solara.server.server, "app_loop", app_loop), patch.object(solara.server.settings.main, "allowed_origins", [OTHER_ORIGIN]):
+        async with websockets.connect(url, origin=websockets.Origin(OTHER_ORIGIN), close_timeout=2) as ws:
             with pytest.raises(websockets.exceptions.ConnectionClosed):
                 await ws.recv()
+    assert seen == [[OTHER_ORIGIN]]
 
-    asyncio.run(connect())
-    assert seen == [[origin]]
+
+@pytest.mark.asyncio
+async def test_flask_checks_origin_when_it_was_not_hidden(flask_server):
+    # Flask 2.0.1 skips the before_request function when an app registers our blueprint a second time
+    import solara.server.flask as solara_flask
+
+    port, calls = flask_server
+    url = f"ws://127.0.0.1:{port}{KERNEL_PATH}"
+    with patch.dict(solara_flask.app.before_request_funcs, clear=True):
+        try:
+            async with websockets.connect(url, origin=websockets.Origin(OTHER_ORIGIN), close_timeout=2) as ws:
+                with pytest.raises(websockets.exceptions.ConnectionClosed) as excinfo:
+                    await ws.recv()
+            assert excinfo.value.rcvd is not None and excinfo.value.rcvd.code == 1008
+        except websockets.exceptions.InvalidHandshake:
+            pass  # flask-sock 1.0 refuses it before our own check
+    assert calls == []
 
 
 def test_flask_leaves_origin_of_other_websockets_alone():

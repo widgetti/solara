@@ -196,9 +196,11 @@ def _resolve_flask_base_url(root_path: str) -> str:
 @websocket_extension.route("/jupyter/api/kernels/<kernel_id>/<name>")
 def kernels_connection(ws: simple_websocket.Server, kernel_id: str, name: str):
     # first, before auth: only the app's own pages may open the kernel websocket
-    origin = g.pop("solara_websocket_origin", None)
-    if origin is not None:
-        request.environ["HTTP_ORIGIN"] = origin  # the app can read the headers
+    hidden_origin = g.pop("solara_websocket_origin", None)
+    if hidden_origin is not None:
+        request.environ["HTTP_ORIGIN"] = hidden_origin
+    # always check the header itself, so that we never skip the check when hide_websocket_origin did not run
+    origin = request.headers.get("Origin")
     host = request.headers.get("Host")
     forwarded_proto = request.headers.get("X-Forwarded-Proto")
     forwarded_host = request.headers.get("X-Forwarded-Host")
