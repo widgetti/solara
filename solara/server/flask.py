@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import flask
 import simple_websocket
-from flask import Blueprint, Flask, abort, request, send_from_directory, url_for
+from flask import Blueprint, Flask, abort, g, request, send_from_directory, url_for
 from flask_sock import Sock
 from wsproto.events import CloseConnection
 
@@ -196,7 +196,9 @@ def _resolve_flask_base_url(root_path: str) -> str:
 @websocket_extension.route("/jupyter/api/kernels/<kernel_id>/<name>")
 def kernels_connection(ws: simple_websocket.Server, kernel_id: str, name: str):
     # first, before auth: only the app's own pages may open the kernel websocket
-    origin = request.headers.get("Origin")
+    origin = g.pop("solara_websocket_origin", None)
+    if origin is not None:
+        request.environ["HTTP_ORIGIN"] = origin  # the app can read the headers
     host = request.headers.get("Host")
     forwarded_proto = request.headers.get("X-Forwarded-Proto")
     forwarded_host = request.headers.get("X-Forwarded-Host")
@@ -286,6 +288,15 @@ def kernels_connection(ws: simple_websocket.Server, kernel_id: str, name: str):
     except:  # noqa
         logger.exception("Error in kernel handler")
         raise
+
+
+# flask-sock creates this blueprint for its first route, and it only holds the route above
+@websocket_extension.bp.before_request
+def hide_websocket_origin():
+    # flask-sock 1.0 does its own origin check before it calls kernels_connection. It does not know our settings
+    # and answers 401. It accepts a request without an origin, and kernels_connection then does the check.
+    # We do not use SOCK_SERVER_OPTIONS, since that would also change the websockets of the app we are embedded in.
+    g.solara_websocket_origin = request.environ.pop("HTTP_ORIGIN", None)
 
 
 @blueprint.route("/_solara/api/close/<kernel_id>", methods=["GET", "POST"])

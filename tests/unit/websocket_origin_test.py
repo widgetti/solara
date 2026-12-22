@@ -404,6 +404,53 @@ def test_starlette_scheme_downgrade_and_forwarded_host(starlette_client, monkeyp
     assert starlette_client.app_loop_calls == ["kernel-1", "kernel-1"]
 
 
+def test_flask_app_sees_origin(flask_server, monkeypatch):
+    port, _ = flask_server
+    seen = []
+
+    async def app_loop(ws_wrapper, cookies, headers, *args, **kwargs):
+        seen.append({key.lower(): value for key, value in headers.items()}.get("origin"))
+        ws_wrapper.close()
+
+    monkeypatch.setattr(solara.server.server, "app_loop", app_loop)
+    origin = f"http://127.0.0.1:{port}"
+
+    async def connect():
+        async with websockets.connect(f"ws://127.0.0.1:{port}{KERNEL_PATH}", origin=websockets.Origin(origin), close_timeout=2) as ws:
+            with pytest.raises(websockets.exceptions.ConnectionClosed):
+                await ws.recv()
+
+    asyncio.run(connect())
+    assert seen == [[origin]]
+
+
+def test_flask_leaves_origin_of_other_websockets_alone():
+    # solara can be embedded in a flask app that has its own flask-sock websockets, and its own origin check
+    flask = pytest.importorskip("flask")
+    flask_sock = pytest.importorskip("flask_sock")
+    import solara.server.flask as solara_flask
+
+    app = flask.Flask(__name__)
+    sock = flask_sock.Sock()
+    seen = []
+
+    @sock.route("/other")
+    def other(ws):
+        pass
+
+    @sock.bp.before_request
+    def record():
+        seen.append(flask.request.headers.get("Origin"))
+        flask.abort(418)
+
+    app.register_blueprint(solara_flask.blueprint, url_prefix="/solara")
+    sock.init_app(app)
+    headers = {"Origin": OTHER_ORIGIN, "Connection": "Upgrade", "Upgrade": "websocket"}
+    assert app.test_client().get("/other", headers=headers).status_code == 418
+    assert seen == [OTHER_ORIGIN]
+    assert "SOCK_SERVER_OPTIONS" not in app.config
+
+
 def test_flask_scheme_downgrade_and_forwarded_host(flask_server, monkeypatch):
     # The asyncio client (websockets>=13) takes additional_headers; before websockets 14,
     # websockets.connect is the legacy client, which does not.
