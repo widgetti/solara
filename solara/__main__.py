@@ -1,6 +1,7 @@
 import os
 import shutil
 import site
+import socket
 import sys
 import threading
 import time
@@ -71,6 +72,17 @@ LOGGING_CONFIG: dict = {
         "uvicorn.access": {"handlers": ["access"], "level": "ERROR", "propagate": False},
     },
 }
+
+
+def _accepts_connections(address) -> bool:
+    host, port = address[:2]
+    # we cannot connect to the wildcard address on all platforms
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    try:
+        with socket.create_connection((host, port), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 def _check_version():
@@ -364,6 +376,8 @@ def run(
     else:
         settings.main.mode = "development"
     server = None
+    # only set with auto restart, see open_browser
+    server_address = None
 
     # TODO: we might want to support this, but it needs to be started from the main thread
     # and then uvicorn needs to be started from a thread
@@ -379,7 +393,9 @@ def run(
     #         webview.start(debug=True)
 
     def open_browser():
-        while not failed and (server is None or not server.started):
+        # with auto restart the server runs in a child process, so server.started stays False here.
+        # Instead we wait until the socket we share with the child accepts connections.
+        while not failed and (server is None or not server.started) and not (server_address and _accepts_connections(server_address)):
             time.sleep(0.1)
         if not failed:
             if qt:
@@ -422,7 +438,7 @@ def run(
     settings.main.timing = timing
     items = (
         "theme_variant_user_selectable dark theme_variant theme_loader use_pdb server open_browser open url failed dev tracer"
-        " timing ssg search check_version production qt".split()
+        " timing ssg search check_version production qt server_address".split()
     )
     for item in items:
         del kwargs[item]
@@ -430,6 +446,7 @@ def run(
     def start_server():
         nonlocal server
         nonlocal failed
+        nonlocal server_address
         try:
             # we manually create the server instead of calling uvicorn.run
             # because we can then access the server variable and check if it is
@@ -438,6 +455,8 @@ def run(
             server = uvicorn.Server(config=config)
             if reload:
                 sock = config.bind_socket()
+                # set after binding, so we do not open the browser when binding fails because the port is in use
+                server_address = sock.getsockname()
                 from uvicorn.supervisors import ChangeReload
 
                 ChangeReload(
