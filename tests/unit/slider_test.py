@@ -1,8 +1,12 @@
+import calendar
+import datetime as dt
+import time
 from typing import Any, List, Optional
 
 import ipyvuetify as vw
 
 import solara
+from solara.components.slider import DateSliderWidget
 from solara.util import IPYVUETIFY_V3
 
 
@@ -58,4 +62,31 @@ def test_value_slider_uses_version_specific_ticks_and_accepts_float_index():
         slider.v_model = 2
 
     assert value.value == "three"
+    rc.close()
+
+
+def test_slider_date_min_does_not_depend_on_server_timezone(monkeypatch):
+    # the browser formats the date in UTC, so min has to be midnight UTC in every server timezone
+    # (a local midnight before 1970 also raised an OSError on Windows, which has no time.tzset)
+    min = dt.date(1960, 1, 1)
+    try:
+        with monkeypatch.context() as env:
+            env.setenv("TZ", "America/Los_Angeles")
+            if hasattr(time, "tzset"):
+                time.tzset()
+            _, rc = solara.render(solara.SliderDate("date", value=min, min=min), handle_error=False)
+            assert rc.find(DateSliderWidget).widget.min == calendar.timegm(min.timetuple())
+            rc.close()
+    finally:
+        if hasattr(time, "tzset"):
+            time.tzset()
+
+
+def test_slider_date_value():
+    value = solara.reactive(dt.date(2024, 2, 29))
+    _, rc = solara.render(solara.SliderDate("date", value=value, min=dt.date(2024, 1, 1)), handle_error=False)
+    slider = rc.find(DateSliderWidget).widget
+    assert slider.value == 59
+    slider.value = 60
+    assert value.value == dt.date(2024, 3, 1)
     rc.close()
