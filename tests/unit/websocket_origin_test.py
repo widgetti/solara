@@ -4,6 +4,7 @@ import socket
 import urllib.request
 import warnings
 from typing import FrozenSet, Optional
+from unittest.mock import patch
 
 import pytest
 import websockets
@@ -402,6 +403,68 @@ def test_starlette_scheme_downgrade_and_forwarded_host(starlette_client, monkeyp
             pass
     assert excinfo.value.code == 1008
     assert starlette_client.app_loop_calls == ["kernel-1", "kernel-1"]
+
+
+@pytest.mark.asyncio
+async def test_flask_allowed_origin_reaches_app(flask_server):
+    port, _ = flask_server
+    seen = []
+
+    async def app_loop(ws_wrapper, cookies, headers, *args, **kwargs):
+        seen.append({key.lower(): value for key, value in headers.items()}.get("origin"))
+        ws_wrapper.close()
+
+    url = f"ws://127.0.0.1:{port}{KERNEL_PATH}"
+    with patch.object(solara.server.server, "app_loop", app_loop), patch.object(solara.server.settings.main, "allowed_origins", [OTHER_ORIGIN]):
+        async with websockets.connect(url, origin=websockets.Origin(OTHER_ORIGIN), close_timeout=2) as ws:
+            with pytest.raises(websockets.exceptions.ConnectionClosed):
+                await ws.recv()
+    assert seen == [[OTHER_ORIGIN]]
+
+
+@pytest.mark.asyncio
+async def test_flask_checks_origin_when_it_was_not_hidden(flask_server):
+    # Flask 2.0.1 skips the before_request function when an app registers our blueprint a second time
+    import solara.server.flask as solara_flask
+
+    port, calls = flask_server
+    url = f"ws://127.0.0.1:{port}{KERNEL_PATH}"
+    with patch.dict(solara_flask.app.before_request_funcs, clear=True):
+        try:
+            async with websockets.connect(url, origin=websockets.Origin(OTHER_ORIGIN), close_timeout=2) as ws:
+                with pytest.raises(websockets.exceptions.ConnectionClosed) as excinfo:
+                    await ws.recv()
+            assert excinfo.value.rcvd is not None and excinfo.value.rcvd.code == 1008
+        except websockets.exceptions.InvalidHandshake:
+            pass  # flask-sock 1.0 refuses it before our own check
+    assert calls == []
+
+
+def test_flask_leaves_origin_of_other_websockets_alone():
+    # solara can be embedded in a flask app that has its own flask-sock websockets, and its own origin check
+    flask = pytest.importorskip("flask")
+    flask_sock = pytest.importorskip("flask_sock")
+    import solara.server.flask as solara_flask
+
+    app = flask.Flask(__name__)
+    sock = flask_sock.Sock()
+    seen = []
+
+    @sock.route("/other")
+    def other(ws):
+        pass
+
+    @sock.bp.before_request
+    def record():
+        seen.append(flask.request.headers.get("Origin"))
+        flask.abort(418)
+
+    app.register_blueprint(solara_flask.blueprint, url_prefix="/solara")
+    sock.init_app(app)
+    headers = {"Origin": OTHER_ORIGIN, "Connection": "Upgrade", "Upgrade": "websocket"}
+    assert app.test_client().get("/other", headers=headers).status_code == 418
+    assert seen == [OTHER_ORIGIN]
+    assert "SOCK_SERVER_OPTIONS" not in app.config
 
 
 def test_flask_scheme_downgrade_and_forwarded_host(flask_server, monkeypatch):
