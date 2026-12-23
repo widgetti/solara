@@ -1,6 +1,7 @@
 import http.server
 import json
 import socketserver
+import sys
 import threading
 import time
 from pathlib import Path
@@ -142,6 +143,83 @@ def test_hook_iterator():
     time.sleep(0.01)
     assert isinstance(result, solara.Result)
     assert result.value == 2
+
+
+@pytest.mark.parametrize("moment", ["before-clear", "after-clear"])
+def test_use_thread_new_thread_starts_while_old_one_ends(monkeypatch, moment):
+    # The state change of the first thread triggers the render that starts the second thread. The second
+    # thread can then begin at any moment while the first one ends, and its result should always win.
+    use_thread_module = sys.modules["solara.hooks.use_thread"]
+    threads = []
+    start_second = threading.Event()
+    first_render_done = threading.Event()
+
+    class SecondThreadWaits(threading.Thread):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            threads.append(self)
+
+        def run(self):
+            if self is not threads[0]:
+                start_second.wait(5)
+            super().run()
+
+    def run_second():
+        start_second.set()
+        # a second thread that waits for the first one cannot end here, so do not wait for long
+        threads[1].join(0.5)
+
+    class Ref:
+        """The ref that holds the running thread, it lets the second thread run just before the first one clears it."""
+
+        def __init__(self, value):
+            self._current = value
+
+        @property
+        def current(self):
+            return self._current
+
+        @current.setter
+        def current(self, value):
+            if value is None and moment == "before-clear" and threads and self._current is threads[0]:
+                run_second()
+            self._current = value
+
+    def use_ref(initial_value):
+        return solara.use_memo(lambda: Ref(initial_value), [])
+
+    def info(msg, *args):
+        if msg == "thread done!" and moment == "after-clear" and threading.current_thread() is threads[0]:
+            run_second()
+
+    monkeypatch.setattr(use_thread_module.threading, "Thread", SecondThreadWaits)
+    monkeypatch.setattr(use_thread_module.solara, "use_ref", use_ref)
+    monkeypatch.setattr(use_thread_module.logger, "info", info)
+
+    @component
+    def Test():
+        x, set_x = solara.use_state(1)
+
+        def work():
+            first_render_done.wait(5)
+            return x
+
+        result: solara.Result = use_thread(work, dependencies=[x], intrusive_cancel=False)
+
+        def next_x():
+            if result.state == solara.ResultState.FINISHED:
+                set_x(2)
+
+        solara.use_effect(next_x, [result.state])
+        return w.Label(value=f"{x} {result.value} {result.state.name}")
+
+    label, rc = render_fixed(Test())
+    first_render_done.set()
+    busy_wait_compare(lambda: len(threads), 2)
+    for thread in threads:
+        thread.join(5)
+    assert label.value == "2 2 FINISHED"
+    rc.close()
 
 
 def test_use_thread_intrusive_cancel():

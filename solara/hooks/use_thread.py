@@ -110,11 +110,16 @@ def use_thread(
                     # this means this thread is cancelled not be request, but because
                     # a new thread is running, we can ignore this
             finally:
-                if threading.current_thread() == running_thread.current:
-                    running_thread.current = None
-                    logger.info("thread done!")
-                    if cancel.is_set():
+                # A new thread can start at any moment here. As long as we are the running thread, it waits for
+                # us. So set the state first, and clear the ref last: after that, we should not touch the state.
+                try:
+                    if threading.current_thread() == running_thread.current and cancel.is_set():
                         set_result_state(ResultState.CANCELLED)
+                finally:
+                    with lock:
+                        if threading.current_thread() == running_thread.current:
+                            running_thread.current = None
+                logger.info("thread done!")
 
         logger.info("starting thread: %r", runner)
         thread = threading.Thread(target=runner, daemon=True)
