@@ -22,15 +22,16 @@ module.exports = {
     },
     date() {
       const date = new Date(this.startDate);
-      date.setDate(date.getDate() + this.value);
+      // min is midnight UTC, so do not use the timezone of the browser
+      date.setUTCDate(date.getUTCDate() + this.value);
       return date;
     },
     valueDate() {
       const date = this.date;
       if (date) {
-        const year = date.toLocaleDateString(undefined, { year: "numeric" });
-        const month = date.toLocaleDateString(undefined, { month: "short" });
-        const day = date.toLocaleDateString(undefined, { day: "numeric" });
+        const year = date.toLocaleDateString(undefined, { year: "numeric", timeZone: "UTC" });
+        const month = date.toLocaleDateString(undefined, { month: "short", timeZone: "UTC" });
+        const day = date.toLocaleDateString(undefined, { day: "numeric", timeZone: "UTC" });
         return `${year}-${month}-${day}`;
       }
     },

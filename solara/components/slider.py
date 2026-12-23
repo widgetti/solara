@@ -1,6 +1,6 @@
 import math
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, List, Optional, Tuple, TypeVar, Union, cast
 
 import ipyvue
@@ -451,7 +451,8 @@ def SliderDate(
     del value, on_value
 
     def format(d: date):
-        return float(datetime(d.year, d.month, d.day).timestamp())
+        # in UTC, to match slider_date.vue: the server and the browser can be in different timezones
+        return datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp()
 
     dt_min = format(min)
     delta: timedelta = max - min
