@@ -279,13 +279,16 @@ def test_memoize_hook_no_None_after_hit():
     def Test():
         result = something.use_thread(selected.value)
 
-        if result.state == solara.ResultState.FINISHED:
-            if result.value is None:
-                # this should not happen
-                nonlocal has_been_none
-                has_been_none = True
+        # rc.find(..).wait_for(..) keeps searching in the root widget it started with, so the root widget
+        # should stay the same. Without the Column, it is replaced when the text appears or disappears.
+        with solara.Column():
+            if result.state == solara.ResultState.FINISHED:
+                if result.value is None:
+                    # this should not happen
+                    nonlocal has_been_none
+                    has_been_none = True
 
-            solara.Text(str(result.value))
+                solara.Text(str(result.value))
 
     box, rc = solara.render(Test(), handle_error=False)
     rc.find(v.Html, children=["1"]).wait_for(timeout=2)
