@@ -52,10 +52,9 @@ def use_thread(
                     wait_for_thread.join()
                 except:  # noqa
                     pass
-                if threading.current_thread() != running_thread.current:
-                    # in case a new thread was started that also was waiting for the previous
-                    # thread to st stop, we can finish this
-                    return
+            if threading.current_thread() != running_thread.current:
+                # a newer thread was started before we did anything (it waits for us), so we can finish this
+                return
             # we previously set current to None, but if we do not do that, we can still render the old value
             # while we can still show a loading indicator using the .state
             # result.current = None
