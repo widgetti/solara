@@ -2,4 +2,5 @@
 declare interface Window {
   define: any;
   requirejs: any;
+  solara?: any;
 }
