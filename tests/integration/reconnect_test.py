@@ -67,38 +67,6 @@ def test_reconnect_simple(browser: playwright.sync_api.Browser, page_session: pl
         assert context.closed_event.wait(10)
 
 
-def test_reconnect_fail(browser: playwright.sync_api.Browser, page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path):
-    with extra_include_path(HERE), solara_app("reconnect_test:Page"):
-        # import reconnect_test as module
-
-        page_session.goto(solara_server.base_url)
-        page_session.locator("text=Value 0").wait_for()
-        page_session.locator("text=Increment").click()
-        page_session.locator("text=Value 1").wait_for()
-        cull_timeout_previous = solara.server.settings.kernel.cull_timeout
-        context = None
-        try:
-            solara.server.settings.kernel.cull_timeout = "0s"
-            assert len(solara.server.kernel_context.contexts) == 1
-            context = list(solara.server.kernel_context.contexts.values())[0]
-            assert len(context.kernel.session.websockets) == 1
-            page_session.locator("text=Disconnect").nth(0).click()
-            page_session.locator("text=Could not restore session").wait_for()
-            n = 0
-            # we wait till the all contexts are closed
-            while len(solara.server.kernel_context.contexts):
-                page_session.wait_for_timeout(100)
-                n += 1
-                if n > 50:
-                    raise RuntimeError("Timeout waiting for kernel shutdown")
-
-        finally:
-            page_session.goto("about:blank")
-            if context is not None:
-                assert context.closed_event.wait(10)
-            solara.server.settings.kernel.cull_timeout = cull_timeout_previous
-
-
 def test_reconnect_and_update(browser: playwright.sync_api.Browser, page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path):
     with extra_include_path(HERE), solara_app("reconnect_test:Page"):
         page_session.goto(solara_server.base_url)
@@ -204,7 +172,8 @@ break_connection_script = """
             super.send(data);
         }
     };
-    window.breakConnection = () => solara.debug.ws().breakConnection();
+    window.breakConnection = (duration) => solara.debug.ws().breakConnection(duration);
+    window.restoreConnection = () => { unreachableUntil = 0; };
 })();
 """
 
@@ -299,6 +268,30 @@ def track_resync(page: playwright.sync_api.Page):
 def wait_for_reconnect(page: playwright.sync_api.Page):
     # the state of the server is applied after we are connected, and would overwrite what we type before that
     page.wait_for_function("window.resynced && solara.debug.reconnectCount === 1 && solara.debug.connectionStatus === 'connected'")
+
+
+def test_reconnect_fail(page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path, monkeypatch):
+    with extra_include_path(HERE), solara_app("reconnect_test:Page"), fresh_page(page_session) as page:
+        page.goto(solara_server.base_url)
+        page.locator("text=Value 0").wait_for()
+        page.locator("text=Increment").click()
+        page.locator("text=Value 1").wait_for()
+        assert len(solara.server.kernel_context.contexts) == 1
+        context = list(solara.server.kernel_context.contexts.values())[0]
+        monkeypatch.setattr(solara.server.settings.kernel, "cull_timeout", "0s")
+        # Stay offline until the kernel is gone. A page that reconnects before the server has seen
+        # the disconnect keeps its kernel, and then there is nothing to fail.
+        page.evaluate("window.breakConnection(Infinity)")
+        assert context.closed_event.wait(10)
+        page.evaluate("window.restoreConnection()")
+        page.locator("text=Could not restore session").wait_for()
+        n = 0
+        # we wait till the all contexts are closed
+        while len(solara.server.kernel_context.contexts):
+            page.wait_for_timeout(100)
+            n += 1
+            if n > 50:
+                raise RuntimeError("Timeout waiting for kernel shutdown")
 
 
 def test_reconnect_widget_update_lost(page_session: playwright.sync_api.Page, solara_server, solara_app, extra_include_path):
