@@ -44,9 +44,6 @@ function moduleNameToCDNUrl(moduleName: string, moduleVersion: string) {
   return `${cdn}${packageName}@${moduleVersion}/dist/${fileName}`;
 }
 
-// Do not let a widget wait forever for an nbextension that hangs, it is probably not the one it needs.
-const nbextensionsTimeout = 10000;
-
 /**
  * An nbextension registers where its module is with requirejs.config({ map }). Until all
  * nbextensions are loaded, a module without a known location gives a 404, after which we would
@@ -65,8 +62,7 @@ function nbextensionsReady(moduleName: string): Promise<void> {
   if (!url.endsWith(`/${moduleName}`)) {
     return Promise.resolve();
   }
-  const timeout = new Promise<void>((resolve) => setTimeout(resolve, nbextensionsTimeout));
-  return Promise.race([ready, timeout]);
+  return ready;
 }
 
 /**

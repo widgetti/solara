@@ -936,6 +936,8 @@
             {{ (jupyter_root_path ~ "/nbextensions/" ~ ext ~ ".js") | tojson | safe }},
                 {% endfor %}
             ].map((extension) => new Promise((resolve) => {
+                // An nbextension that hangs should not block the widgets of all others.
+                setTimeout(resolve, 10000);
                 requirejs([extension], () => resolve(), (err) => {
                     console.error(err);
                     resolve();
