@@ -930,16 +930,17 @@
                     }
                 },
             });
-        window.solara.nbextensionsReady = new Promise((resolve) => {
-            requirejs([
+        // Load each nbextension on its own: with one requirejs call, the first one that fails ends the wait for all others.
+        window.solara.nbextensionsReady = Promise.all([
                 {% for ext in resources.nbextensions if ext != 'jupyter-vuetify/extension' and ext != 'jupyter-vue/extension' -%}
             {{ (jupyter_root_path ~ "/nbextensions/" ~ ext ~ ".js") | tojson | safe }},
                 {% endfor %}
-            ], () => resolve(), (err) => {
-                console.error(err);
-                resolve();
-            });
-        });
+            ].map((extension) => new Promise((resolve) => {
+                requirejs([extension], () => resolve(), (err) => {
+                    console.error(err);
+                    resolve();
+                });
+            })));
         (async function () {
             try {
                 {% if lite_frontend and vuetify_mode == 'eager' %}

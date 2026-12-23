@@ -44,6 +44,9 @@ function moduleNameToCDNUrl(moduleName: string, moduleVersion: string) {
   return `${cdn}${packageName}@${moduleVersion}/dist/${fileName}`;
 }
 
+// Do not let a widget wait forever for an nbextension that hangs, it is probably not the one it needs.
+const nbextensionsTimeout = 10000;
+
 /**
  * An nbextension registers where its module is with requirejs.config({ map }). Until all
  * nbextensions are loaded, a module without a known location gives a 404, after which we would
@@ -54,10 +57,16 @@ function moduleNameToCDNUrl(moduleName: string, moduleVersion: string) {
 function nbextensionsReady(moduleName: string): Promise<void> {
   const ready = window.solara?.nbextensionsReady;
   const require = window.requirejs;
-  if (!ready || !require || require.specified(moduleName) || require.toUrl(moduleName).includes('nbextensions/')) {
+  if (!ready || !require || require.specified(moduleName)) {
     return Promise.resolve();
   }
-  return ready;
+  // the url may have a query string for cache busting
+  const url = require.toUrl(moduleName).split('?')[0];
+  if (!url.endsWith(`/${moduleName}`)) {
+    return Promise.resolve();
+  }
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, nbextensionsTimeout));
+  return Promise.race([ready, timeout]);
 }
 
 /**

@@ -53,7 +53,7 @@ def test_read_root_default_vs_lite(monkeypatch, tmp_path: Path, vue3: bool, mode
             assert f"{pkg}/dist/solara-vuetify-app8{js_ext}" in html_default
             assert f"{pkg}/dist/main8.css" in html_default
             assert "requirejs@2.3.6/require.js" in html_default
-            assert "window.solara.nbextensionsReady = new Promise(" in html_default
+            assert "window.solara.nbextensionsReady = Promise.all(" in html_default
             assert ".lite." not in html_default
             assert "lite.vuetify" not in html_default
 
@@ -72,7 +72,7 @@ def test_read_root_default_vs_lite(monkeypatch, tmp_path: Path, vue3: bool, mode
             assert "requirejs@2.3.6/require.js" not in html_lite
             assert "window.solara.WidgetManager.installAmd" in html_lite
             assert 'media="print" onload="this.media=\'all\'"' in html_lite
-            assert "window.solara.nbextensionsReady = new Promise(" in html_lite
+            assert "window.solara.nbextensionsReady = Promise.all(" in html_lite
 
             monkeypatch.setattr(server_settings.server, "vuetify_loading", "prefetch")
             html_prefetch = server.read_root("/")

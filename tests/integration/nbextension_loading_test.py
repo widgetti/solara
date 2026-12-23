@@ -23,6 +23,8 @@ def test_widget_module_waits_for_its_nbextension(page_session: playwright.sync_a
 
     try:
         page.route("**/nbextensions/jupyter-react/extension.js*", respond_late)
+        # an extension that fails should not end the wait for the others
+        page.route("**/nbextensions/jupyter-datawidgets/extension.js*", lambda route: route.abort())
         with solara_app("tests.integration.nbextension_loading_test:Page"):
             with page.expect_response("**/nbextensions/jupyter-react/index.js*"):
                 page.goto(solara_server.base_url)
