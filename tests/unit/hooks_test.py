@@ -4,8 +4,10 @@ import socketserver
 import sys
 import threading
 import time
+import types
+import unittest.mock
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import pytest
 from reacton import component
@@ -145,56 +147,40 @@ def test_hook_iterator():
     assert result.value == 2
 
 
-@pytest.mark.parametrize("moment", ["before-clear", "after-clear"])
-def test_use_thread_new_thread_starts_while_old_one_ends(monkeypatch, moment):
-    # The state change of the first thread triggers the render that starts the second thread. The second
-    # thread can then begin at any moment while the first one ends, and its result should always win.
-    use_thread_module = sys.modules["solara.hooks.use_thread"]
-    threads = []
-    start_second = threading.Event()
-    first_render_done = threading.Event()
+use_thread_module = sys.modules["solara.hooks.use_thread"]
 
-    class SecondThreadWaits(threading.Thread):
+
+def patch_thread(threads, before_run):
+    """Collect the threads of use_thread, and call before_run(index) in each thread before it does anything."""
+
+    class Thread(threading.Thread):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             threads.append(self)
 
         def run(self):
-            if self is not threads[0]:
-                start_second.wait(5)
+            before_run(threads.index(self))
             super().run()
 
-    def run_second():
-        start_second.set()
-        # a second thread that waits for the first one cannot end here, so do not wait for long
-        threads[1].join(0.5)
+    # a copy of the module, so that other code still gets the normal Thread class
+    fake_threading = types.SimpleNamespace(**{**vars(threading), "Thread": Thread})
+    return unittest.mock.patch.object(use_thread_module, "threading", fake_threading)
 
-    class Ref:
-        """The ref that holds the running thread, it lets the second thread run just before the first one clears it."""
 
-        def __init__(self, value):
-            self._current = value
+def test_use_thread_new_thread_runs_while_old_one_ends():
+    # The new thread finishes just before the old one ends, the old one should not change the state after that.
+    threads: List[threading.Thread] = []
+    first_render_done = threading.Event()
+    old_one_ends = threading.Event()
 
-        @property
-        def current(self):
-            return self._current
-
-        @current.setter
-        def current(self, value):
-            if value is None and moment == "before-clear" and threads and self._current is threads[0]:
-                run_second()
-            self._current = value
-
-    def use_ref(initial_value):
-        return solara.use_memo(lambda: Ref(initial_value), [])
+    def before_run(index):
+        if index == 1:
+            old_one_ends.wait(5)
 
     def info(msg, *args):
-        if msg == "thread done!" and moment == "after-clear" and threading.current_thread() is threads[0]:
-            run_second()
-
-    monkeypatch.setattr(use_thread_module.threading, "Thread", SecondThreadWaits)
-    monkeypatch.setattr(use_thread_module.solara, "use_ref", use_ref)
-    monkeypatch.setattr(use_thread_module.logger, "info", info)
+        if msg == "thread done!" and threading.current_thread() is threads[0]:
+            old_one_ends.set()
+            threads[1].join(1)
 
     @component
     def Test():
@@ -207,18 +193,53 @@ def test_use_thread_new_thread_starts_while_old_one_ends(monkeypatch, moment):
         result: solara.Result = use_thread(work, dependencies=[x], intrusive_cancel=False)
 
         def next_x():
+            # this runs in the first thread, when it sets the state to FINISHED
             if result.state == solara.ResultState.FINISHED:
                 set_x(2)
 
         solara.use_effect(next_x, [result.state])
         return w.Label(value=f"{x} {result.value} {result.state.name}")
 
-    label, rc = render_fixed(Test())
-    first_render_done.set()
-    busy_wait_compare(lambda: len(threads), 2)
-    for thread in threads:
-        thread.join(5)
+    with patch_thread(threads, before_run), unittest.mock.patch.object(use_thread_module.logger, "info", info):
+        label, rc = render_fixed(Test())
+        first_render_done.set()
+        busy_wait_compare(lambda: len(threads), 2)
+        for thread in threads:
+            thread.join(5)
+    assert old_one_ends.is_set()
     assert label.value == "2 2 FINISHED"
+    rc.close()
+
+
+def test_use_thread_old_thread_begins_after_new_one():
+    # The operating system can let a thread begin later than a thread that we started after it.
+    threads: List[threading.Thread] = []
+    new_one_started = threading.Event()
+    set_x = lambda x: None  # noqa: E731
+
+    def before_run(index):
+        if index == 1:
+            new_one_started.wait(5)
+            # the new thread should wait for this one, so it cannot end here
+            threads[2].join(1)
+
+    @component
+    def Test():
+        nonlocal set_x
+        x, set_x = solara.use_state(1)
+        result: solara.Result = use_thread(lambda: x, dependencies=[x], intrusive_cancel=False)
+        return w.Label(value=f"{x} {result.value} {result.state.name}")
+
+    with patch_thread(threads, before_run):
+        label, rc = render_fixed(Test())
+        threads[0].join(5)
+        set_x(2)
+        set_x(3)
+        new_one_started.set()
+        for thread in threads:
+            thread.join(5)
+    assert len(threads) == 3
+    assert label.value == "3 3 FINISHED"
     rc.close()
 
 

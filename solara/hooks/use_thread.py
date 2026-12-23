@@ -45,14 +45,6 @@ def use_thread(
         set_result_state(ResultState.STARTING)
 
         def runner():
-            wait_for_thread = None
-            with lock:
-                # if there is a current thread already, we'll need
-                # to wait for it. copy the ref, and set ourselves
-                # as the current one
-                if running_thread.current:
-                    wait_for_thread = running_thread.current
-                running_thread.current = threading.current_thread()
             if wait_for_thread is not None:
                 set_result_state(ResultState.WAITING)
                 # don't start before the previous is stopped
@@ -110,7 +102,7 @@ def use_thread(
                     # this means this thread is cancelled not be request, but because
                     # a new thread is running, we can ignore this
             finally:
-                # A new thread can start at any moment here. As long as we are the running thread, it waits for
+                # a new thread can start at any moment here. As long as we are the current one, it waits for
                 # us. So set the state first, and clear the ref last: after that, we should not touch the state.
                 try:
                     if threading.current_thread() == running_thread.current and cancel.is_set():
@@ -123,7 +115,14 @@ def use_thread(
 
         logger.info("starting thread: %r", runner)
         thread = threading.Thread(target=runner, daemon=True)
-        thread.start()
+        with lock:
+            # if there is a current thread already, the new thread needs to wait for it. We set the new
+            # thread as the current one here, and not in the thread itself, since threads can begin to run
+            # in a different order than we start them. We start it with the lock, since a next thread can
+            # only wait for a thread that is started.
+            wait_for_thread = running_thread.current
+            running_thread.current = thread
+            thread.start()
 
         def cleanup():
             cancel.set()  # cleanup for use effect
