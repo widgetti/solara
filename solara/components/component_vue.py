@@ -50,6 +50,13 @@ def _widget_from_signature(
             # callback, will be handled by reacton
             continue
         else:
+            # a trait with this name would replace an attribute the widget itself uses, e.g. the `open` method is called
+            # when the widget is created (`close` is fine, reacton supports a close trait, like v.Chip has)
+            if name != "close" and hasattr(widgets.Widget, name):
+                raise ValueError(
+                    f"Argument {name!r} of {getattr(func, '__name__', func)!r} cannot be used with component_vue, since the underlying widget "
+                    f"already has an attribute with that name. Please rename it, e.g. to {name + '_'!r}, and use the new name in the vue template."
+                )
             if param.default == inspect.Parameter.empty:
                 trait = traitlets.Any()
             else:
@@ -129,6 +136,9 @@ def component_vue(
 
     Note that `foo` was kept for backwards compatibility, but LLM's have a tendency to use `event_foo`, so this was
     changed to `event_foo`.
+
+    An argument cannot have the name of an attribute or method of the underlying widget (`ipywidgets.Widget`), such as
+    `open`, `keys` or `send`, this raises a `ValueError`. Use a different name instead, e.g. `open_`, also in the vue template.
 
     [See the vue v2 api](https://v2.vuejs.org/v2/api/) for more information on how to use Vue, like `watch`,
     `methods` and lifecycle hooks such as `mounted` and `destroyed`.
