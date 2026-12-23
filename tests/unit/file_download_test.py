@@ -41,5 +41,6 @@ def test_download(tmpdir: Path):
     assert rc.find(Btn).widget.children[1] == "Download: solara-download.dat"
     assert lazy_read_calls == 0
     rc.find(FileDownloadWidget).widget.request_download = True
-    assert lazy_read_calls == 1
+    # it is called in a thread, so wait for the result before we count
     rc.find(FileDownloadWidget, bytes=b"lazy read").wait_for()
+    assert lazy_read_calls == 1
