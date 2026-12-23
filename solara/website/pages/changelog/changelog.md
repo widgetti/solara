@@ -1,5 +1,10 @@
 # Solara Changelog
 
+## Version 1.69.2
+
+- Bug Fix: A widget sends its state again after a dropped connection lost one of its updates. Before, that widget stopped sending changes to the server until you reloaded the page. After the reconnect the state of the server wins, so a lost change is reset in the browser. [#1349](https://github.com/widgetti/solara/pull/1349)
+- Bug Fix: Solara with Flask works with flask-sock 1.0, which refused websocket connections when the origin differs from the host, for example behind a reverse proxy. Solara checks the origin itself. [#1350](https://github.com/widgetti/solara/pull/1350)
+
 ## Version 1.69.1
 
 - [FigureEcharts](https://github.com/widgetti/solara/pull/1346) skips initialization if you remove the chart while ECharts loads.
