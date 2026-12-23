@@ -45,6 +45,27 @@ function moduleNameToCDNUrl(moduleName: string, moduleVersion: string) {
 }
 
 /**
+ * An nbextension registers where its module is with requirejs.config({ map }). Until all
+ * nbextensions are loaded, a module without a known location gives a 404, after which we would
+ * load it from the CDN.
+ *
+ * Does not wait for a module that the page already mapped (jupyter-vue and jupyter-vuetify).
+ */
+function nbextensionsReady(moduleName: string): Promise<void> {
+  const ready = window.solara?.nbextensionsReady;
+  const require = window.requirejs;
+  if (!ready || !require || require.specified(moduleName)) {
+    return Promise.resolve();
+  }
+  // the url may have a query string for cache busting
+  const url = require.toUrl(moduleName).split('?')[0];
+  if (!url.endsWith(`/${moduleName}`)) {
+    return Promise.resolve();
+  }
+  return ready;
+}
+
+/**
  * Load an amd module locally and fall back to specified CDN if unavailable.
  *
  * @param moduleName The name of the module to load..
@@ -65,7 +86,7 @@ export function requireLoader(
   if (moduleName in modules) {
     return Promise.resolve(modules[moduleName]);
   }
-  return requirePromise([`${moduleName}`]).catch(err => {
+  return nbextensionsReady(moduleName).then(() => requirePromise([`${moduleName}`])).catch(err => {
     const failedId = err.requireModules && err.requireModules[0];
     if (failedId) {
       console.log(`Falling back to ${cdn} for ${moduleName}@${moduleVersion}`);
