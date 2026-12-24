@@ -355,22 +355,60 @@ async function solaraInit(mountId, appName) {
         app.$data.loading = false;
         app.$data.needsRefresh = true;
     }
+    function loseSession(reason) {
+        if (sessionLost || unloading) {
+            return;
+        }
+        console.warn(`solara: ${reason}, not reconnecting`);
+        sessionLost = true;
+        kernel.dispose();
+        onSessionLost();
+    }
+    // The guard of the app can refuse a websocket (see solara.server.guard), but the browser hides why a
+    // websocket did not open. The full client then asks for the kernel model over http: a 401 means refused by
+    // the guard, and on a 503 it asks again later. This fetch lets us see that answer.
+    const kernelUrl = `${solara.jupyterRootPath.replace(/\/$/, '')}/api/kernels/${encodeURIComponent(kernelId)}`;
+    let opens = 0; // number of times a websocket opened
+    async function kernelFetch(...args) {
+        const opensBefore = opens;
+        const response = await window.fetch(...args);
+        // not when a websocket opened while we waited: then we are allowed (again)
+        if (solara.guarded && response.status === 401 && opens === opensBefore) {
+            const isJson = (response.headers.get('content-type') || '').startsWith('application/json');
+            const data = isJson ? await response.clone().json().catch(() => null) : null;
+            // once: the lite client can have a second websocket on its way when the first one is refused
+            if (opens === opensBefore && !sessionLost) {
+                loseSession('login required');
+                if (isJson && !app.$data.wasConnected) {
+                    solara.onStartRefused(data);
+                }
+            }
+        }
+        return response;
+    }
     // this listener runs before KernelConnection's onclose, so dispose() stops the reconnect
     class SessionAwareWebSocket extends window.WebSocket {
         constructor(...args) {
             super(...args);
-            this.addEventListener('close', (evt) => {
-                if (evt.code !== SESSION_LOST_CLOSE_CODE || sessionLost) {
-                    return;
+            let opened = false;
+            this.addEventListener('open', () => {
+                opened = true;
+                opens++;
+            });
+            this.addEventListener('close', () => {
+                // the lite client only reconnects, it does not ask for the kernel model itself
+                if (!opened && solara.guarded && solara.liteFrontend) {
+                    kernelFetch(kernelUrl).catch(() => { /* server unreachable: the reconnect goes on */ });
                 }
-                console.warn('solara: session lost (session cookie lost or changed), not reconnecting');
-                sessionLost = true;
-                kernel.dispose();
-                onSessionLost();
+            });
+            this.addEventListener('close', (evt) => {
+                if (evt.code === SESSION_LOST_CLOSE_CODE) {
+                    loseSession('session lost (session cookie lost or changed)');
+                }
             });
         }
     }
-    let kernel = await solara.connectKernel(solara.jupyterRootPath, kernelId, { WebSocket: SessionAwareWebSocket })
+    let kernel = await solara.connectKernel(solara.jupyterRootPath, kernelId, { WebSocket: SessionAwareWebSocket, fetch: kernelFetch })
     if (!kernel) {
         return;
     }
