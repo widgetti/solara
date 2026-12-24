@@ -1,4 +1,5 @@
 import asyncio
+import json
 import subprocess
 import sys
 import textwrap
@@ -184,6 +185,53 @@ def test_json_is_escaped_in_the_page(mounted):
         assert "solara.guardComponent" in response.text
         assert "alert(1)" in response.text
         assert "<script>alert(1)" not in response.text
+
+
+LOGIN_VUE = """<!-- the login -->
+<template>
+  <form @submit.prevent="login">
+    <grotto-input><template #label>Password</template></grotto-input>
+    {{ message }}
+  </form>
+</template>
+
+<script>
+// not a tag: <template> or <style>
+%s {
+  data() { return {message: "<b>"}; },
+};
+</script>
+
+<style id="login-form">
+form { color: red; }
+</style>
+"""
+
+
+@pytest.mark.parametrize("export", ["module.exports =", "export default"])
+def test_vue_file_to_js(export):
+    js = solara.server.server._vue_file_to_js(LOGIN_VUE % export)
+    assert "module.exports = {" in js
+    assert "export default" not in js
+    assert 'style.id = "ipyvue-login-form"' in js
+    assert "form { color: red; }" in js
+    template = json.loads(js.split("module.exports.template = ")[1].split(";\n")[0])
+    assert template.strip().startswith("<form")
+    assert template.strip().endswith("</form>")
+    assert "<template #label>Password</template>" in template
+    # nothing in it ends the <script> tag of the page
+    assert "</" not in js
+
+
+def test_vue_file_to_js_does_not_end_the_script_of_the_page():
+    js = solara.server.server._vue_file_to_js("""<script>module.exports = {data: () => ({html: "</ScRiPt><b>"})}</script>""")
+    assert "</script" not in js.lower()
+    assert '"<\\/ScRiPt><b>"' in js
+
+
+def test_vue_file_to_js_without_template():
+    with pytest.raises(ValueError, match="needs a <template>"):
+        solara.server.server._vue_file_to_js("<style>a {}</style>")
 
 
 def test_renew_session(client):
