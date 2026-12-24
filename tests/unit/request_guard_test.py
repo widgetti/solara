@@ -223,6 +223,12 @@ def test_vue_file_to_js(export):
     assert "</" not in js
 
 
+def test_vue_file_to_js_does_not_end_the_script_of_the_page():
+    js = solara.server.server._vue_file_to_js("""<script>module.exports = {data: () => ({html: "</ScRiPt><b>"})}</script>""")
+    assert "</script" not in js.lower()
+    assert '"<\\/ScRiPt><b>"' in js
+
+
 def test_vue_file_to_js_without_template():
     with pytest.raises(ValueError, match="needs a <template>"):
         solara.server.server._vue_file_to_js("<style>a {}</style>")

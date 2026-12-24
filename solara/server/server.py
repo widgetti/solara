@@ -436,8 +436,10 @@ def _vue_file_to_js(source: str) -> str:
     if script is None and template is None:
         raise ValueError("a .vue file needs a <template> or a <script>")
 
+    # a browser ends the <script> tag of the page also at </SCRIPT> in a JavaScript string; there <\/ means the same
+    script = re.sub(r"</(?=script)", r"<\\/", script or "", flags=re.IGNORECASE)
     lines = ["(function () {", "const module = {exports: {}};"]
-    lines.append(re.sub(r"^\s*export\s+default\b", "module.exports =", script or "", count=1, flags=re.MULTILINE))
+    lines.append(re.sub(r"^\s*export\s+default\b", "module.exports =", script, count=1, flags=re.MULTILINE))
     lines.append(";")
     if style is not None:
         style_id = re.search(r"\bid=[\"']([^\"']+)[\"']", style_attributes)
