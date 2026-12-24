@@ -10,7 +10,7 @@ module.exports = {
         this.do_plot_debounced = _.debounce(async () => {
             await this.vegaLoaded;
             this.do_plot()
-        }, 100)
+        }, 100, {maxWait: 100})
     },
     mounted() {
         this.do_plot_debounced();
