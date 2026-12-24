@@ -1492,18 +1492,19 @@ class Context:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         rc = self.render_context
-        if rc is not None:
-            # this will trigger a render
-            res1 = rc.__exit__(exc_type, exc_val, exc_tb)
-        else:
-            res1 = None
-
-        # pop the current context from the stack
-        kc = self.kernel_context
-        if kc is not None:
-            res2 = kc.__exit__(exc_type, exc_val, exc_tb)
-        else:
-            res2 = None
+        try:
+            if rc is not None:
+                # this will trigger a render
+                res1 = rc.__exit__(exc_type, exc_val, exc_tb)
+            else:
+                res1 = None
+        finally:
+            # pop the current context from the stack, also when the render raises
+            kc = self.kernel_context
+            if kc is not None:
+                res2 = kc.__exit__(exc_type, exc_val, exc_tb)
+            else:
+                res2 = None
         return res1 or res2
 
     def __eq__(self, value: object) -> bool:

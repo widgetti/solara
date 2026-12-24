@@ -2961,3 +2961,23 @@ def test_reactive_fast_paths_and_context_cache(no_kernel_context):
     del c_cached
     gc.collect()
     assert ctx2_ref() is None
+
+
+def test_kernel_context_restored_when_render_raises(no_kernel_context):
+    context_a = kernel_context.VirtualKernelContext(id="restore-a", kernel=kernel.Kernel(), session_id="session-a")
+    context_b = kernel_context.VirtualKernelContext(id="restore-b", kernel=kernel.Kernel(), session_id="session-b")
+
+    class RenderContext:
+        def __enter__(self): ...
+
+        def __exit__(self, *args):
+            raise ValueError("render fails")
+
+    render_context = RenderContext()
+    with context_a:
+        with pytest.raises(ValueError, match="render fails"):
+            with toestand.Context(render_context, context_b):
+                pass
+        assert kernel_context.get_current_context() is context_a
+    context_a.close()
+    context_b.close()
