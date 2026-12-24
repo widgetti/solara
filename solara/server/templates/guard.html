@@ -1,0 +1,10 @@
+{# Shown when solara.server.guard returns a JSONResponse. Put your own templates/guard.html in your project to show a login. -#}
+{% raw -%}
+<script>
+    solara.guardComponent = {
+        // the content of the JSONResponse
+        props: ['data'],
+        template: '<div class="solara-guard" style="padding: 24px">You do not have access to this app.</div>',
+    };
+</script>
+{% endraw -%}

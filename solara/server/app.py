@@ -125,7 +125,9 @@ class AppScript:
             self.path = Path(spec.origin)
             self.directory = self.path.parent
         self._initialized = False
-        self._lock = threading.Lock()
+        self._initializing = False
+        # reentrant: the app can import a module that calls ensure_apps_initialized (see flask.py)
+        self._lock = threading.RLock()
 
     def init(self):
         try:
@@ -263,8 +265,12 @@ class AppScript:
     def check(self):
         if not self._initialized:
             with self._lock:
-                if not self._initialized:
-                    self.init()
+                if not self._initialized and not self._initializing:
+                    self._initializing = True
+                    try:
+                        self.init()
+                    finally:
+                        self._initializing = False
 
     def run(self):
         self.check()
@@ -679,7 +685,7 @@ if "SOLARA_APP" in os.environ:
         apps["__default__"] = AppScript(os.environ.get("SOLARA_APP", "solara.website.pages:Page"))
 
 
-@solara.util.once
 def ensure_apps_initialized():
-    for app in apps.values():
-        app.init()
+    # a failed init raises again on the next call, it does not count as initialized
+    for app in list(apps.values()):
+        app.check()

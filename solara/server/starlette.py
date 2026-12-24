@@ -4,6 +4,7 @@ import copy
 from contextlib import asynccontextmanager
 import functools
 import hashlib
+import inspect
 import re
 import hmac
 import json
@@ -22,6 +23,7 @@ import warnings
 
 import anyio
 import anyio.from_thread
+import anyio.lowlevel
 import anyio.to_thread
 import starlette.websockets
 import uvicorn.server
@@ -68,7 +70,7 @@ import solara.settings
 from solara.server.threaded import ServerBase
 
 from . import app as appmod
-from . import compress, kernel_context, server, settings, telemetry, vue_templates, websocket, websocket_origin
+from . import compress, kernel_context, request_guard, server, settings, telemetry, vue_templates, websocket, websocket_origin
 from .cdn_helper import cdn_url_path, get_content_type, get_path, get_security_headers
 
 os.environ["SERVER_SOFTWARE"] = "solara/" + str(solara.__version__)
@@ -360,12 +362,69 @@ class ServerStarlette(ServerBase):
         self.server.run()
 
 
-async def kernels(id):
-    return JSONResponse({"name": "lala", "id": "dsa"})
+# a separate limit, so that slow guards do not use up the threads that serve files and the sync endpoints of the app
+GUARD_MAX_THREADS = 40
+# a RunVar, since a limiter belongs to one event loop, and a process can run more than one server
+_guard_limiter: "anyio.lowlevel.RunVar[anyio.CapacityLimiter]" = anyio.lowlevel.RunVar("_guard_limiter")
+
+
+async def _guard_refusal(conn: HTTPConnection) -> Optional[Response]:
+    """The response to send instead of what was asked for, or None when the guard allows it (or there is no guard)."""
+    # the app script can register the guard, and a mounted app gets no lifespan events that run the script
+    appmod.ensure_apps_initialized()
+    guard = request_guard.current
+    if guard is None:
+        return None
+    try:
+        if inspect.iscoroutinefunction(guard):
+            result: Any = await guard(conn)
+        else:
+            guard_limiter = _guard_limiter.get(None)
+            if guard_limiter is None:
+                guard_limiter = anyio.CapacityLimiter(GUARD_MAX_THREADS)
+                _guard_limiter.set(guard_limiter)
+            result = await anyio.to_thread.run_sync(guard, conn, limiter=guard_limiter)
+            if inspect.isawaitable(result):
+                result = await result
+        if result is True:
+            return None
+        if not isinstance(result, Response):
+            raise TypeError(f"The guard should return True or a Starlette response, not {type(result)}")
+    except Exception:
+        logger.exception("The guard failed, so we refuse the request")
+        result = PlainTextResponse("Service unavailable", status_code=503)
+    # The app can return the same response object each time, while we add the session cookie of this visitor:
+    # give the copy its own headers (_headers is a view on the raw_headers of the original).
+    response = copy.copy(result)
+    response.raw_headers = list(result.raw_headers)
+    response.__dict__.pop("_headers", None)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+async def kernels(request: Request):
+    # A browser cannot see why a websocket was refused, so the client asks it here. On a 401 it
+    # reloads the page, and on a 503 it tries again later.
+    try:
+        refusal = await _guard_refusal(request)
+    except Exception:
+        logger.exception("Could not initialize the app")
+        return Response(status_code=503)
+    if refusal is not None:
+        is_json = isinstance(refusal, JSONResponse)
+        # not the status of the guard itself: the client only knows these two
+        return Response(
+            refusal.body if is_json else b"",
+            status_code=503 if refusal.status_code >= 500 else 401,
+            headers={"Cache-Control": "no-store"},
+            media_type="application/json" if is_json else None,
+        )
+    return JSONResponse({"name": "lala", "id": "dsa"}, headers={"Cache-Control": "no-store"} if request_guard.current else None)
 
 
 async def kernel_connection(ws: starlette.websockets.WebSocket):
     _ensure_limiter()
+    ws.state.solara_counted_open = False  # set by _kernel_connection, so we lower the right counter below
     try:
         with WebsocketDebugInfo.lock:
             WebsocketDebugInfo.attempts += 1
@@ -374,7 +433,10 @@ async def kernel_connection(ws: starlette.websockets.WebSocket):
     finally:
         with WebsocketDebugInfo.lock:
             WebsocketDebugInfo.closed += 1
-            WebsocketDebugInfo.open -= 1
+            if ws.state.solara_counted_open:
+                WebsocketDebugInfo.open -= 1
+            else:
+                WebsocketDebugInfo.connecting -= 1
 
 
 async def _kernel_connection(ws: starlette.websockets.WebSocket):
@@ -393,11 +455,11 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
         forwarded_port=forwarded_port,
     ):
         websocket_origin.log_refusal(logger, origin, host, forwarded_host)
-        with WebsocketDebugInfo.lock:
-            # count it as opened, so the close in kernel_connection leaves the counters balanced
-            WebsocketDebugInfo.connecting -= 1
-            WebsocketDebugInfo.open += 1
         # closing before accept makes uvicorn answer the handshake with HTTP 403
+        await ws.close(code=websocket_origin.CLOSE_CODE_POLICY_VIOLATION)
+        return
+    if await _guard_refusal(ws) is not None:
+        logger.info("the guard refused a kernel websocket")
         await ws.close(code=websocket_origin.CLOSE_CODE_POLICY_VIOLATION)
         return
     session_id = server.get_session_id_cookie(ws.cookies)
@@ -434,6 +496,7 @@ async def _kernel_connection(ws: starlette.websockets.WebSocket):
     # once persistence is on (design §5.6). redact_id is stable so log lines still correlate.
     logger.info("Solara kernel requested for session=%s kernel=%s", redact_id(session_id), redact_id(kernel_id))
     await ws.accept()
+    ws.state.solara_counted_open = True
     with WebsocketDebugInfo.lock:
         WebsocketDebugInfo.connecting -= 1
         WebsocketDebugInfo.open += 1
@@ -764,6 +827,24 @@ Most likely your proxy server sets the host header incorrectly (value for this r
 See also https://solara.dev/documentation/getting_started/deploying/self-hosted
 """)
 
+    refusal = await _guard_refusal(request)
+    if isinstance(refusal, JSONResponse):
+        if settings.oauth.private:
+            # the files of the solara page need the OAuth login as well
+            raise RuntimeError("A guard cannot return a JSONResponse with SOLARA_OAUTH_PRIVATE, return another response")
+        # the solara page shows the json (see templates/guard.html), and starts no kernel
+        html = server.read_root("/", root_path, refusal={"data": json.loads(refusal.body)})
+        page = HTMLResponse(html, status_code=refusal.status_code, background=refusal.background)
+        page.raw_headers += [(name, value) for name, value in refusal.raw_headers if name not in (b"content-length", b"content-type")]
+        refusal = page
+        if varies_by_script_name:
+            refusal.headers.add_vary_header("Script-Name")
+            refusal.headers.add_vary_header("X-Script-Name")
+    if refusal is not None:
+        # also without the app: an app can store its login under the id of the solara session
+        _set_session_cookie(request, refusal, root_path, session_base_url)
+        return refusal
+
     request_path = request.url.path
     if request_path.startswith(root_path):
         request_path = request_path[len(root_path) :]
@@ -785,8 +866,38 @@ See also https://solara.dev/documentation/getting_started/deploying/self-hosted
     if varies_by_script_name:
         response.headers.add_vary_header("Script-Name")
         response.headers.add_vary_header("X-Script-Name")
+    if request_guard.current is not None:
+        # a cache would skip the guard
+        response.headers["Cache-Control"] = "no-store"
+    _set_session_cookie(request, response, root_path, session_base_url)
+    return response
+
+
+def _set_session_cookie(request: Request, response: Response, root_path: str, session_base_url: str) -> None:
     session_id = server.get_session_id_cookie(request.cookies) or str(uuid4())
     server.set_session_request_urls(session_id, root_path=root_path, base_url=session_base_url)
+    if request_guard.current is not None and server.get_session_id_cookie(request.cookies):
+        # This response can arrive after a login that called renew_session: do not put the old session back.
+        return
+    _write_session_cookie(request, response, session_id)
+
+
+def renew_session(request: Request, response: Response) -> str:
+    """Give the browser a new Solara session, and return its id. Call this in the endpoint that logs a user in.
+
+    Otherwise, when two users share a browser, an old tab of the first user continues after the second user logs in.
+    """
+    session_id = str(uuid4())
+    old_session_id = server.get_session_id_cookie(request.cookies)
+    if old_session_id:
+        root_path, base_url = server.get_session_request_urls(old_session_id)
+        if root_path is not None:
+            server.set_session_request_urls(session_id, root_path=root_path, base_url=base_url)
+    _write_session_cookie(request, response, session_id)
+    return session_id
+
+
+def _write_session_cookie(request: Request, response: Response, session_id: str) -> None:
     samesite = "lax"
     secure = False
     httponly = settings.session.http_only
@@ -825,7 +936,6 @@ Also check out the following Solara documentation:
             samesite="lax",
             httponly=httponly,
         )
-    return response
 
 
 MAX_VERSIONED_FILE_SIZE = 32 * 1024 * 1024

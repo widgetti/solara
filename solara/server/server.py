@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Dict, List, Optional, OrderedDict, Tuple, TypeVar, Union
+from typing import Any, Dict, List, Optional, OrderedDict, Tuple, TypeVar, Union
 
 import ipykernel
 import ipyvue
@@ -24,7 +24,7 @@ import solara.server.settings
 from solara.lab import cookies as solara_cookies
 from solara.lab import headers as solara_headers
 
-from . import app, jupytertools, patch, settings, websocket
+from . import app, jupytertools, patch, request_guard, settings, websocket
 from .kernel import Kernel, deserialize_binary_message
 from .kernel_context import initialize_virtual_kernel
 
@@ -419,8 +419,11 @@ def read_root(
     render_kwargs={},
     use_nbextensions=True,
     ssg_data=None,
+    refusal: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
-    if settings.ssg.enabled and ssg_data is None:
+    # refusal: {"data": ...} when the guard refused this visitor (see request_guard.py). The page then shows data
+    # with templates/guard.html and starts no kernel. It contains nothing that depends on the page asked for.
+    if settings.ssg.enabled and ssg_data is None and refusal is None:
         # simply return the pre-rendered html
         from solara_enterprise import ssg
 
@@ -432,7 +435,7 @@ def read_root(
     default_app.check()
     routes = default_app.routes
     router = solara.routing.Router(path, routes)
-    if not router.possible_match:
+    if not router.possible_match and refusal is None:
         return None
     if use_nbextensions:
         nbextensions, nbextensions_hashes = get_nbextensions()
@@ -569,6 +572,8 @@ def read_root(
         "root_path": root_path,
         "jupyter_root_path": jupyter_root_path,
         "force_refresh": settings.theme.force_refresh,
+        "guarded": request_guard.current is not None,
+        "refusal": refusal,
         # opaque asset hash baked into the page; the client compares it against the app-status
         # reply on reconnect to decide soft-remount vs hard-refresh (design §6.1)
         "client_version": app.client_version(),

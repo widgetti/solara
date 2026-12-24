@@ -45,7 +45,7 @@ import solara.settings
 from solara.server.threaded import ServerBase
 
 from . import app as appmod
-from . import cdn_helper, kernel_context, server, settings, vue_templates, websocket, websocket_origin
+from . import cdn_helper, kernel_context, request_guard, server, settings, vue_templates, websocket, websocket_origin
 
 os.environ["SERVER_SOFTWARE"] = "solara/" + str(solara.__version__)
 
@@ -166,8 +166,14 @@ class ServerFlask(ServerBase):
             self._extra_servers.clear()
 
 
+def _refuse_guard():
+    if request_guard.current is not None:
+        raise RuntimeError("solara.server.guard is not supported with Flask, use the Starlette server")
+
+
 @blueprint.route("/jupyter/api/kernels/<id>")
 def kernels(id):
+    _refuse_guard()
     if not allowed():
         abort(401)
     return {"name": "lala", "id": "dsa"}
@@ -295,6 +301,8 @@ def kernels_connection(ws: simple_websocket.Server, kernel_id: str, name: str):
 # flask-sock creates this blueprint for its first route, and it only holds the route above
 @websocket_extension.bp.before_request
 def hide_websocket_origin():
+    # here, because flask-sock accepts the websocket before it calls kernels_connection
+    _refuse_guard()
     # flask-sock 1.0 does its own origin check before it calls kernels_connection. It does not know our settings
     # and answers 401. It accepts a request without an origin, and kernels_connection then does the check.
     # We do not use SOCK_SERVER_OPTIONS, since that would also change the websockets of the app we are embedded in.
@@ -391,6 +399,7 @@ if solara.settings.assets.proxy:
 @blueprint.route("/", defaults={"path": ""})
 @blueprint.route("/<path:path>")
 def read_root(path):
+    _refuse_guard()
     root_path = _resolve_flask_root_path()
     base_url = _resolve_flask_base_url(root_path)
 

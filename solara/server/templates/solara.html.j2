@@ -207,7 +207,8 @@
                     <button type="button" @click="setCancelAutoRefresh()">Cancel</button>
                 </span>
             </div>
-            <div v-if="loading" id="loader-container">
+            <solara-guard v-if="refused" :data="guardData"></solara-guard>
+            <div v-else-if="loading" id="loader-container">
                 <div id="loader" class="solara-loader">
                     <div id="sun-spinner-container">
                         <svg xmlns="http://www.w3.org/2000/svg" width="65" height="65" viewBox="0 0 65 65" fill="none">
@@ -269,7 +270,14 @@
         </v-alert>
         {% endraw -%}
         {# {% include "transition-domino.html" %} #}
+        {% if guarded -%}
+        <solara-guard v-if="refused" :data="guardData"></solara-guard>
+        <template v-else>
         {% include "loader-" ~ theme.loader ~ ".html" %}
+        </template>
+        {% else -%}
+        {% include "loader-" ~ theme.loader ~ ".html" %}
+        {% endif -%}
         <!-- v-if keeps the Vue 3 overlay out of the DOM during initial solara.renderKatex(),
              whose auto-render replaces empty text-node fragment anchors in document. -->
         <v-overlay v-if="disconnectStage === 'overlay'" style="z-index: 100002;" v-bind="vue3 ? { modelValue: disconnectStage === 'overlay' } : { value: disconnectStage === 'overlay' }">
@@ -298,7 +306,7 @@
                 {% else %}
                 <v-card-text>
                     {% raw -%}
-                    Could not restore session. Will refresh in {{autoRefreshCount}} seconds.
+                    Could not restore session. {{canAutoRefresh ? `Will refresh in ${autoRefreshCount} seconds.` : 'Please refresh.'}}
                     {% endraw -%}
                 </v-card-text>
                 {% endif %}
@@ -480,6 +488,11 @@
         solara.jupyterRootPath = {{ jupyter_root_path | tojson | safe}};
         solara.cdn = {{ cdn | tojson | safe }};
         solara.forceRefresh = {{ force_refresh | tojson | safe }};
+        // the app uses solara.server.guard
+        solara.guarded = {{ guarded | default(false) | tojson | safe }};
+        // {data: ...} when the guard refused this visitor with a JSONResponse
+        solara.refusal = {{ refusal | default(none) | tojson | safe }};
+        solara.liteFrontend = {{ lite_frontend | default(false) | tojson | safe }};
         // opaque asset hash; compared against the app-status reply on reconnect to decide
         // soft-remount vs hard-refresh (design §6.1)
         solara.clientVersion = {{ client_version | tojson | safe }};
@@ -523,11 +536,57 @@
         {% endif %}
         var debug = true;
 
+        let pageIsReady;
+        const pageReady = new Promise((resolve) => { pageIsReady = resolve; });
+        let started = false;
+        let startRefused = false;
+        // Opens the websocket and starts the app. A page that the guard refused does not do this by itself:
+        // guard.html calls this when the user is logged in. It returns nothing to wait for: the page shows the app,
+        // or guard.html again.
+        solara.start = function () {
+            if (startRefused) {
+                // The kernel connection of this page is gone. Ask to refresh the page: if we would reload it, a
+                // guard.html that starts by itself and is refused each time would reload in a loop.
+                app.needsRefresh = true;
+            } else if (!started) {
+                started = true;
+                pageReady.then(() => {
+                    app.refused = false;
+                    return solaraInit('solara-main');
+                }).catch((err) => console.error('Solara frontend initialization failed:', err));
+            }
+        };
+        async function showRefusal(data) {
+            {% if lite_frontend and vuetify_mode in ('prefetch', 'lazy') %}
+            // guard.html can use vuetify, which this page did not load yet
+            await window.solara.ensureVuetify('guard.html').catch((err) => console.error(err));
+            {% endif %}
+            if (started && !startRefused) {
+                // guard.html started the app already
+                return;
+            }
+            app.guardData = data;
+            app.refused = true;
+        }
+        // the guard refused the first websocket of this page
+        solara.onStartRefused = function (data) {
+            startRefused = true;
+            // there is nothing to lose yet, so show guard.html instead of the refresh dialog
+            app.needsRefresh = false;
+            return showRefusal(data);
+        };
+    </script>
+    {% if guarded %}
+    {% include "guard.html" %}
+    {% endif %}
+    <script>
+
         var appComponent = {
             // if we do prerendering, keep it unmounted, and mount
             // when loading becomes false
             el: solara.preRendered ? null : '#app' ,
             template: '#vue-app-template',
+            components: solara.guarded ? { 'solara-guard': solara.guardComponent } : {},
             created() {
                 const original_$forceUpdate = this.$forceUpdate.bind(this);
                 this.$forceUpdate = (() => {
@@ -578,6 +637,14 @@
                 document.getElementById('pre-render-theme').remove();
             },
             computed: {
+                canAutoRefresh() {
+                    // a pinned kernel id (e.g. ipypopout) survives a reload, so a reload would
+                    // hit the same dead kernel again: show the dialog instead
+                    const kernelPinned = !!new URLSearchParams(window.location.search).get('kernelid');
+                    // never connected: the page loads, but its websocket is refused. That is likely the same after
+                    // a reload, so do not reload in a loop
+                    return !kernelPinned && this.wasConnected;
+                },
                 isDisconnected() {
                     return (this.connectionStatus != 'connected') && this.wasConnected && !this.needsRefresh && !this.cancelAutoRefresh;
                 },
@@ -682,12 +749,9 @@
                     }
                 },
                 needsRefresh: function (value) {
-                    // a pinned kernel id (e.g. ipypopout) survives a reload, so a reload would
-                    // hit the same dead kernel again: show the dialog instead
-                    const kernelPinned = !!new URLSearchParams(window.location.search).get('kernelid');
-                    if(solara.forceRefresh && !kernelPinned) {
+                    if(solara.forceRefresh && this.canAutoRefresh) {
                         this.reload();
-                    } else if (this.needsRefresh && !this.cancelAutoRefresh && !solara.production && !kernelPinned) {
+                    } else if (this.needsRefresh && !this.cancelAutoRefresh && !solara.production && this.canAutoRefresh) {
                         console.log('value for needRefresh', value);
                         setTimeout(() => {
                             console.log('this.autoRefreshCount', this.autoRefreshCount)
@@ -749,6 +813,9 @@
                     _lastBusyTimer: null,
                     kernelBusyLong: false,
                     showBanner: theme.show_banner,
+                    // the guard refused this visitor: we show its data instead of the loader
+                    refused: false,
+                    guardData: null,
                     // outputMessages: [{ name: 'stderr', text: 'lala' }],
                 }
             }
@@ -949,9 +1016,12 @@
                 await window.solara.loadVuetify();
                 mountAppWithVuetify();
                 {% endif %}
-                await Promise.all([
-                    solaraInit('solara-main')
-                ]);
+                pageIsReady();
+                if (solara.refusal) {
+                    await showRefusal(solara.refusal.data);
+                } else {
+                    solara.start();
+                }
             } catch (err) {
                 console.error('Solara frontend initialization failed:', err);
             }
