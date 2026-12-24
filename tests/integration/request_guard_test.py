@@ -223,6 +223,29 @@ def test_guard_json_can_use_vuetify(page_session: playwright.sync_api.Page, sola
         assert navigations == []
 
 
+VUE_FILES = """<script>
+const GuardButton = {{ resources.include_vue("request_guard_button.vue") }};
+solara.guardComponent = {
+    mixins: [{{ resources.include_vue("request_guard_login.vue") }}],
+    components: {GuardButton},
+};
+</script>"""
+
+
+@pytest.mark.parametrize("guard_html", [VUE_FILES], ids=["vue"])
+def test_guard_json_with_vue_files(page_session: playwright.sync_api.Page, solara_server, json_login, guard_html):
+    page = page_session
+    with events(page) as (websockets, navigations):
+        page.goto(solara_server.base_url)
+        title = page.locator("h1 >> text=Please log in")
+        title.wait_for()
+        assert title.evaluate("el => getComputedStyle(el).color") == "rgb(1, 2, 3)"
+        assert websockets == []
+        json_login.logged_in = True
+        page.locator("button >> text=Log in").click()
+        page.locator("text=Value 0").wait_for()
+
+
 # a login that starts by itself, e.g. single sign-on
 START_IN_SCRIPT = GUARD_HTML.replace("</script>", "solara.start();</script>")
 START_WHEN_MOUNTED = GUARD_HTML.replace("methods:", "mounted() { window.starts = (window.starts || 0) + 1; solara.start(); }, methods:")

@@ -86,6 +86,18 @@ solara.guardComponent = {
 
 Solara renders this file with Jinja. The `raw` block is there because Jinja and Vue both use double curly braces.
 
+You can also use the `.vue` files of your app, the same files that you use with [`solara.component_vue`](/documentation/api/utilities/component_vue). `resources.include_vue` puts the file in the page as a Vue component. The path is relative to the directory of your app:
+
+```html
+<script>
+const LoginButton = {{ resources.include_vue("login-button.vue") }};
+solara.guardComponent = {
+    mixins: [{{ resources.include_vue("login.vue") }}],
+    components: {LoginButton},
+};
+</script>
+```
+
 ```python
 # save as main.py, and run with: PASSWORD=... uvicorn main:app
 import os

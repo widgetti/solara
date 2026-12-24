@@ -21,6 +21,7 @@ import solara
 import solara.routing
 import solara.settings
 import solara.server.settings
+from jinja2.utils import htmlsafe_json_dumps
 from solara.lab import cookies as solara_cookies
 from solara.lab import headers as solara_headers
 
@@ -412,6 +413,46 @@ def asset_directories():
     return [*application, *extra_paths, solara_assets]
 
 
+def _vue_file_to_js(source: str) -> str:
+    """The Vue options object of a .vue file, as a JavaScript expression for in a <script> tag.
+
+    Takes the same files as solara.component_vue. The page needs no extra request and no websocket for it.
+    """
+
+    def take(tag: str) -> Tuple[Optional[str], str]:
+        nonlocal source
+        # a template can contain other <template> tags (for slots), so that one ends at the last closing tag
+        body = r"(.*)" if tag == "template" else r"(.*?)"
+        match = re.search(rf"<{tag}\b([^>]*)>{body}</{tag}\s*>", source, re.DOTALL)
+        if match is None:
+            return None, ""
+        source = source[: match.start()] + source[match.end() :]
+        return match.group(2), match.group(1)
+
+    # the script first: it can contain the other tags in a string or in a comment
+    script, _ = take("script")
+    style, style_attributes = take("style")
+    template, _ = take("template")
+    if script is None and template is None:
+        raise ValueError("a .vue file needs a <template> or a <script>")
+
+    lines = ["(function () {", "const module = {exports: {}};"]
+    lines.append(re.sub(r"^\s*export\s+default\b", "module.exports =", script or "", count=1, flags=re.MULTILINE))
+    lines.append(";")
+    if style is not None:
+        style_id = re.search(r"\bid=[\"']([^\"']+)[\"']", style_attributes)
+        # the id that ipyvue uses, so the app does not add the same style again
+        element_id = f"ipyvue-{style_id.group(1)}" if style_id else ""
+        lines.append("const style = document.createElement('style');")
+        lines.append(f"style.id = {htmlsafe_json_dumps(element_id)};")
+        lines.append(f"style.innerHTML = {htmlsafe_json_dumps(style)};")
+        lines.append("document.head.appendChild(style);")
+    if template is not None:
+        lines.append(f"module.exports.template = {htmlsafe_json_dumps(template)};")
+    lines += ["return module.exports;", "})()"]
+    return "\n".join(lines)
+
+
 def read_root(
     path: str,
     root_path: str = "",
@@ -509,6 +550,10 @@ def read_root(
                 code = f'<script src="{escaped_url}"></script>'
         return Markup(code)
 
+    def include_vue(path: str) -> Markup:
+        # path is relative to the directory of the app, where solara.component_vue users have their .vue files
+        return Markup(_vue_file_to_js((default_app.directory / path).read_text(encoding="utf-8")))
+
     module_urls = []
     try:
         import ipyvue
@@ -535,6 +580,7 @@ def read_root(
         "nbextensions_hashes": nbextensions_hashes,
         "include_css": include_css,
         "include_js": include_js,
+        "include_vue": include_vue,
         "versioned_asset_url": versioned_asset_url,
     }
     template: jinja2.Template = get_jinja_env(app_name="__default__").get_template(template_name)
