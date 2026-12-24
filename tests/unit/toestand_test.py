@@ -2961,3 +2961,45 @@ def test_reactive_fast_paths_and_context_cache(no_kernel_context):
     del c_cached
     gc.collect()
     assert ctx2_ref() is None
+
+
+@pytest.mark.parametrize("initial,key,expected", [((1, 2), 0, (9, 2)), ({1: 1, 2: 2}, 1, {1: 9, 2: 2})])
+def test_ref_set_item_tuple_and_int_key(initial, key, expected):
+    x = Reactive(initial)
+    Ref(x.fields[key]).value = 9
+    assert x.value == expected
+
+
+def test_ref_item_disappears_and_comes_back():
+    x = Reactive([1, 2])
+    item = Ref(x.fields[1])
+    values: List[int] = []
+    changes: List[tuple] = []
+    unsubscribe = item.subscribe(values.append)
+    unsubscribe_change = item.subscribe_change(lambda new, old: changes.append((new, old)))
+    x.value = [1]
+    x.value = [1, 2]
+    assert values == [2]
+    assert changes == [(2, None)]
+    unsubscribe()
+    unsubscribe_change()
+
+
+def test_kernel_context_restored_when_render_raises(no_kernel_context):
+    context_a = kernel_context.VirtualKernelContext(id="restore-a", kernel=kernel.Kernel(), session_id="session-a")
+    context_b = kernel_context.VirtualKernelContext(id="restore-b", kernel=kernel.Kernel(), session_id="session-b")
+
+    class RenderContext:
+        def __enter__(self): ...
+
+        def __exit__(self, *args):
+            raise ValueError("render fails")
+
+    render_context = RenderContext()
+    with context_a:
+        with pytest.raises(ValueError, match="render fails"):
+            with toestand.Context(render_context, context_b):
+                pass
+        assert kernel_context.get_current_context() is context_a
+    context_a.close()
+    context_b.close()

@@ -1184,7 +1184,10 @@ class ReactiveField(Reactive[T]):
                 return  # the current design choice to silently drop the update message
             except KeyError:
                 return  # same
-            old_value = self._field.get(old)
+            try:
+                old_value = self._field.get(old)
+            except (IndexError, KeyError):
+                return listener(new_value)  # the item did not exist before
             if not self.equals(new_value, old_value):
                 listener(new_value)
 
@@ -1198,7 +1201,10 @@ class ReactiveField(Reactive[T]):
                 return  # see subscribe
             except KeyError:
                 return  # see subscribe
-            old_value = self._field.get(old)
+            try:
+                old_value = self._field.get(old)
+            except (IndexError, KeyError):
+                return listener(new_value, cast(T, None))  # see subscribe
             if not self.equals(new_value, old_value):
                 listener(new_value, old_value)
 
@@ -1322,9 +1328,13 @@ class FieldItem(FieldBase):
             parent_value = self._parent.peek()
             if isinstance(self.key, int) and isinstance(parent_value, (list, tuple)):
                 parent_type = type(parent_value)
-                parent_value = parent_value.copy()  # type: ignore
+                # a tuple has no copy method
+                parent_value = parent_value.copy() if hasattr(parent_value, "copy") else list(parent_value)
                 parent_value[self.key] = value
                 self._parent.set(parent_type(parent_value))
+            elif isinstance(parent_value, dict) and not isinstance(self.key, str):
+                # merge_state only supports string keys
+                self._parent.set({**parent_value, self.key: value})
             else:
                 parent_value = merge_state(parent_value, **{self.key: value})
                 self._parent.set(parent_value)
@@ -1492,18 +1502,19 @@ class Context:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         rc = self.render_context
-        if rc is not None:
-            # this will trigger a render
-            res1 = rc.__exit__(exc_type, exc_val, exc_tb)
-        else:
-            res1 = None
-
-        # pop the current context from the stack
-        kc = self.kernel_context
-        if kc is not None:
-            res2 = kc.__exit__(exc_type, exc_val, exc_tb)
-        else:
-            res2 = None
+        try:
+            if rc is not None:
+                # this will trigger a render
+                res1 = rc.__exit__(exc_type, exc_val, exc_tb)
+            else:
+                res1 = None
+        finally:
+            # pop the current context from the stack, also when the render raises
+            kc = self.kernel_context
+            if kc is not None:
+                res2 = kc.__exit__(exc_type, exc_val, exc_tb)
+            else:
+                res2 = None
         return res1 or res2
 
     def __eq__(self, value: object) -> bool:
