@@ -136,7 +136,7 @@ def Select(
 @solara.value_component(None)
 def SelectMultiple(
     label: str,
-    values: List[T],
+    values: Union[List[T], solara.Reactive[List[T]]],
     all_values: List[T],
     on_value: Callable[[List[T]], None] = None,
     dense: bool = False,
