@@ -13,7 +13,7 @@ import rich
 import rich_click as click
 import uvicorn
 from rich import print as rprint
-from uvicorn.main import LEVEL_CHOICES
+from uvicorn.main import LEVEL_CHOICES, STARTUP_FAILURE
 
 import solara
 from solara.server import settings
@@ -449,6 +449,8 @@ def run(
                 ).run()
             else:
                 server.run()
+                if not server.started:
+                    sys.exit(STARTUP_FAILURE)
         except:  # noqa
             failed = True
             raise
@@ -478,9 +480,22 @@ def run(
 
     # TODO: if we want to use webview, it should be sth like this
     if qt:
-        server_thread = threading.Thread(target=start_server, daemon=True)
+        server_error: typing.Optional[BaseException] = None
+
+        def start_server_qt():
+            nonlocal server_error
+            try:
+                start_server()
+            except BaseException as e:
+                server_error = e
+
+        server_thread = threading.Thread(target=start_server_qt, daemon=True)
         server_thread.start()
         open_browser()
+        if failed:
+            server_thread.join()
+            if server_error is not None:
+                raise server_error
     else:
         start_server()
     # server_thread.join()
