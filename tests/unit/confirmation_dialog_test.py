@@ -95,3 +95,22 @@ def test_confirmation_dialog_custom_button_with_onclick():
     # now the same for cancel
     buttons[0].widget.click()
     assert values == ["on_click_cancel", "on_cancel"]
+
+
+def test_confirmation_dialog_renders_elements_without_patch(monkeypatch):
+    # Simulate testing without solara.server.patch.patch() (e.g. standalone pytest without conftest)
+    monkeypatch.setattr(solara, "display", lambda *args, **kwargs: print(*args))
+
+    is_open = solara.reactive(True)
+    el = ConfirmationDialog(
+        is_open,
+        content=solara.InputText("Your Name"),
+        children=[solara.Text("Extra info")],
+        ok=solara.Button(label="Confirm"),
+        cancel=solara.Button(label="Abort"),
+    )
+    _, rc = solara.render(el, handle_error=False)
+    assert len(rc.find(vw.TextField)) == 1
+    assert any(w.widget.children == ["Extra info"] for w in rc.find(vw.Html))
+    buttons = rc.find(vw.Btn)
+    assert [b.widget.children for b in buttons] == [["Abort"], ["Confirm"]]
