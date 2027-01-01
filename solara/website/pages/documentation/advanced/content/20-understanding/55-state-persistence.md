@@ -497,29 +497,29 @@ both before displaying it.
 
 For a local example, match one payment of 200,000 cents against 201 synthetic invoices.
 Use a fresh private directory on one machine with SQLite, Python 3.11+ and Solara
-(tested with 1.69.1). Download the
-[Primitive example worker wheel](https://github.com/primitivesystemsdev/examples/releases/download/python-worker-fbc17a67/primitive_fastapi_forecast_demo-0.0.5-py3-none-any.whl).
-Review [the code](https://github.com/primitivesystemsdev/examples/tree/fbc17a674e4bcd4b91c9e3557eeb8e1e9454e32c/python/first_worker/app_jobs)
+1.69.1. Download the
+[Primitive example worker wheel](https://github.com/primitivesystemsdev/examples/releases/download/python-worker-e1844525/primitive_fastapi_forecast_demo-0.0.13-py3-none-any.whl).
+Review [the code](https://github.com/primitivesystemsdev/examples/tree/e1844525ab1d95c37f913d89815fe48ed595632a/python/first_worker/app_jobs)
 and run this setup once on macOS or Linux. Stop on error.
 
 ```bash
-wheel=primitive_fastapi_forecast_demo-0.0.5-py3-none-any.whl
-printf '%s  %s\n' b98ca667c48d3000dc0000b0ea98b3fd9a1c6f4d82e5fd43765f811a21327ea4 "$wheel" |
+wheel=primitive_fastapi_forecast_demo-0.0.13-py3-none-any.whl
+printf '%s  %s\n' 61d8450cb689f45f111d166f6af15e0866cffdbed8e57ef996a194d2d2c39147 "$wheel" |
   shasum -a 256 -c - &&
   env -u PYTHONHOME PYTHONPATH="./$wheel" python -BPS -c 'from first_worker.scaffold import main; main()' report_jobs --app-jobs &&
   python -EBS -m report_jobs init "$PWD/report.sqlite"
 ```
 
-Save this as `report.py` next to `report_jobs/`.
+Save `payment_request.py` next to `report_jobs/`. The page and the worker
+share the same request. Only the page needs Solara.
 
 ```python
 import hashlib
 from pathlib import Path
 
-import solara
-from solara.lab import use_task
-from report_jobs.jobs import Jobs, encode
+from report_jobs.jobs import Conflict, Jobs, encode
 
+OWNER, KEY = 1, "march"
 jobs = Jobs(Path(__file__).resolve().with_name("report.sqlite"))
 batch = {"payment": 200_000, "invoices": list(range(1000, 3001, 10))}  # cents
 digest = hashlib.sha256(encode(batch).encode()).hexdigest()
@@ -527,8 +527,25 @@ digest = hashlib.sha256(encode(batch).encode()).hexdigest()
 
 def receipt(start=False):
     if start:
-        return jobs.submit(1, "march", batch)
-    return jobs.read(1, "march")
+        return jobs.submit(OWNER, KEY, batch)
+    return jobs.read(OWNER, KEY)
+
+
+if __name__ == "__main__":
+    try:
+        saved = jobs.work_approved(OWNER, KEY, jobs.revision, batch)
+    except Conflict:
+        raise SystemExit("Check the original request, calculation and inputs.") from None
+    print("Result saved." if saved else "Result already saved.")
+```
+
+In the same directory, save this as `report.py`.
+
+```python
+import solara
+from solara.lab import use_task
+
+from payment_request import digest, jobs, receipt
 
 
 @solara.component
@@ -536,8 +553,9 @@ def Page():
     task = use_task(receipt, dependencies=[], raise_error=False)
     saved = task.value
     with solara.Column() as panel:
-        if task.error:
-            solara.Warning("Check the original database and reopen the page.")
+        if task.error or task.cancelled:
+            solara.Warning("Check that you are using the original database.")
+            solara.Button("Check saved request", on_click=lambda: task())
         elif not task.finished:
             solara.Text("Checking…")
         elif saved is None:
@@ -552,13 +570,15 @@ def Page():
 ```
 
 Run `python -m solara run report.py --host 127.0.0.1` and click **Match payment**.
-If you lose the reply, reopen the page with the original database first.
-**Check again** calls `task()` to read. Avoid `task.retry()` here. It repeats
-the previous arguments, which could include `True`.
+If the task fails or is cancelled, click **Check saved request**. On a fresh
+mount the page reads the receipt automatically. If you reconnect to a pending
+page, click **Check again**. Both buttons use `task()` because `task.retry()`
+would reuse the previous arguments, which could include `True`.
 
-Once you see **Pending**, stop Solara, run
-`python -EBS -m report_jobs work "$PWD/report.sqlite"` in the same directory,
-then restart Solara. The page now shows **Minimum invoices: 77**.
+Once you see **Pending**, stop Solara and run `python -EBS payment_request.py`
+in the same directory. It checks the owner, request ID, calculation revision and
+inputs before working, even if an older request is waiting. Restart Solara to
+see **Minimum invoices: 77**.
 
 Use one worker and keep the calculation pure in case it is interrupted and runs
 again. The local database and owner `1` are for this private demo. Across servers,
